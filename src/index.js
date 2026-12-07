@@ -1,4 +1,7 @@
-// dist/index.js (bundled output)
+const dpadBindings = [
+  [0x01, "left"], [0x02, "right"], [0x04, "down"], [0x08, "up"],
+];
+
 const SSBMPlugin = {
   async onInit(api) {
     api.log("[SSBMPlugin] Initializing...");
@@ -6,6 +9,7 @@ const SSBMPlugin = {
     let uid = null;
     let currentRoomCode = null;
     let disposing = false;
+    let previousButtons = 0;
 
     // Setting: Hang up on game end (default true)
     let hangupOnGameEnd = true;
@@ -85,7 +89,7 @@ const SSBMPlugin = {
     }
 
     // Setting: Spectate folder
-    let spectateFolder = process.platform === "darwin"
+    let spectateFolder = api.platform === "darwin"
       ? "{home}/Slippi/Spectate"
       : "{home}\\Documents\\Slippi\\Spectate";
     try {
@@ -97,7 +101,8 @@ const SSBMPlugin = {
     }
 
     // 2) Subscribe to Dolphin events (include Disconnected + Error)
-    await api.host.dolphin.subscribe({ events: ["GameStart", "GameEnd", "Disconnected", "Error"] });
+    const dolphinEvents = ["GameStart", "GameEnd", "Disconnected", "Error", "PlayerInput"];
+    await api.host.dolphin.subscribe({ events: dolphinEvents });
 
     // 3) Subscribe to spectate folder
     try {
@@ -129,6 +134,7 @@ const SSBMPlugin = {
     }
 
     const onGameStart = (game) => {
+      previousButtons = 0;
       if (disposing) return;
       if (!uid) return;
 
@@ -153,6 +159,7 @@ const SSBMPlugin = {
     };
 
     const onGameEnd = (_payload) => {
+      previousButtons = 0;
       if (!hangupOnGameEnd) {
         api.log("[SSBMPlugin] GameEnd received; hangupOnGameEnd=false, leaving call connected.");
         return;
@@ -161,6 +168,7 @@ const SSBMPlugin = {
     };
 
     const onDolphinDisconnected = () => {
+      previousButtons = 0;
       // Rage quit / Dolphin closed / Slippi stream severed.
       emitDisconnectIfConnected("dolphin-disconnected");
     };
@@ -194,6 +202,17 @@ const SSBMPlugin = {
 
     // 4) Register forwarded Dolphin events
     const disposeStart = api.on("dolphin:GameStart", onGameStart);
+    const disposeInput = api.on("dolphin:PlayerInput", input => {
+      const local = uid && input.userId ? uid === input.userId :
+        connectCode && connectCode.toUpperCase() === input.connectCode?.toUpperCase();
+      if (disposing || !local) return;
+      const pressed = input.physicalButtons & ~previousButtons;
+      previousButtons = input.physicalButtons;
+      if (!pressed) return;
+      for (const [mask, slotId] of dpadBindings) {
+        if (pressed & mask) api.sendEvent("overlayInput", { slotId });
+      }
+    });
     const disposeEnd = api.on("dolphin:GameEnd", onGameEnd);
     const disposeDisc = api.on("dolphin:Disconnected", onDolphinDisconnected);
     const disposeErr = api.on("dolphin:Error", onDolphinError);
@@ -214,6 +233,7 @@ const SSBMPlugin = {
       }
 
       // Stop receiving forwarded events
+      disposeInput();
       try { disposeStart(); } catch (e) { api.log("[SSBMPlugin] disposeStart error", e); }
       try { disposeEnd(); } catch (e) { api.log("[SSBMPlugin] disposeEnd error", e); }
       try { disposeDisc(); } catch (e) { api.log("[SSBMPlugin] disposeDisc error", e); }
@@ -226,7 +246,7 @@ const SSBMPlugin = {
       // Unsubscribe upstream
       if (api.host?.dolphin?.unsubscribe) {
         try {
-          await api.host.dolphin.unsubscribe({ events: ["GameStart", "GameEnd", "Disconnected", "Error"] });
+          await api.host.dolphin.unsubscribe({ events: dolphinEvents });
         } catch (e) {
           api.log("[SSBMPlugin] dolphin.unsubscribe failed (non-fatal)", e);
         }
@@ -242,10 +262,6 @@ const SSBMPlugin = {
 
       api.log("[SSBMPlugin] Disposed.");
     };
-  },
-
-  async onDispose() {
-    if (typeof this.onDispose === "function") return this.onDispose();
   }
 };
 
