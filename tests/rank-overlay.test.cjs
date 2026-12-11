@@ -33,6 +33,20 @@ test("placement, division thresholds and leaderboard promotion", () => {
   assert.equal(rank({ ratingUpdateCount: 10, ratingOrdinal: 2350, dailyGlobalPlacement: 1 }), "Grandmaster");
 });
 
+test("rank pairs use symmetric upper corners and clear a second row for doubles", () => {
+  const user = { rankedNetplayProfile: { ratingOrdinal: 1500, ratingUpdateCount: 9,
+    characters: [{ character: "FOX", gameCount: 12 }] } };
+  const pairs = [0, 1, 2, 3].map(slot => playerIcons(user, slot));
+  const left = g => g.x * (1 - g.width);
+  const top = g => g.y * (1 - g.height);
+  const [medal, stock] = pairs[1];
+  assert.ok(Math.abs(left(pairs[0][0]) - (1 - left(stock) - stock.width)) < 1e-6);
+  assert.ok(left(stock) >= left(medal) + medal.width);
+  assert.ok(top(medal) > 0.07 && top(medal) < 0.10);
+  assert.ok(top(pairs[2][0]) > top(medal) + medal.height);
+  assert.ok(pairs.flat().every(g => g.aspectRatio === 4 / 3));
+});
+
 test("live toggle uses current ports and invalidates lookups across match boundaries", async () => {
   const requests = [], draws = [];
   const overlay = createRankOverlay({ log() {}, host: {

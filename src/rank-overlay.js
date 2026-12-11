@@ -28,7 +28,7 @@ function rank(profile) {
   return tiers[Math.floor(index / 3)] + " " + (index % 3 + 1);
 }
 
-function playerIcons(user, port) {
+function playerIcons(user, slot) {
   let selected = user.rankedNetplayProfile;
   let label = rank(selected);
   if (label === "Unranked" || label === "Pending") {
@@ -40,17 +40,16 @@ function playerIcons(user, port) {
       label = rank(selected);
     }
   }
-  // Preserve the original badge's left edge. Renderers express x and y as
-  // fractions of the space remaining after subtracting the element's size.
-  const left = (0.10 + port * 0.25) * 0.90;
-  const centerY = 0.92 * (1 - 0.038) + 0.019;
+  const main = label !== "Unranked" && label !== "Pending" && (selected.characters || []).reduce((best, c) =>
+    c?.gameCount > 0 && Object.hasOwn(stocks, c.character) && (!best || c.gameCount > best.gameCount) ? c : best, null);
+  const groupWidth = main ? 0.054 : 0.032;
+  const left = slot % 2 === 0 ? 0.065 : 1 - 0.065 - groupWidth;
+  const centerY = 0.10 + Math.floor(slot / 2) * 0.055;
   function icon(image, offset, width, height) {
-    return { image, x: (left + offset) / (1 - width), y: (centerY - height / 2) / (1 - height), width, height };
+    return { image, x: (left + offset) / (1 - width), y: (centerY - height / 2) / (1 - height),
+      width, height, aspectRatio: 4 / 3 };
   }
   const icons = [icon(badges[label], 0, 0.032, 0.045)];
-  if (label === "Unranked" || label === "Pending") return icons;
-  const main = (selected.characters || []).reduce((best, c) =>
-    c?.gameCount > 0 && Object.hasOwn(stocks, c.character) && (!best || c.gameCount > best.gameCount) ? c : best, null);
   if (main) icons.push(icon(stocks[main.character], 0.033, 0.021, 0.029));
   return icons;
 }
@@ -66,11 +65,12 @@ function createRankOverlay(api, enabled) {
       await api.host.overlay.replace("rank", []);
     }
     if (!enabled || current !== generation) return;
-    const elements = await Promise.all(players.map(async player => {
+    const elements = await Promise.all(players.map(async (player, slot) => {
+      if (typeof player.connectCode !== "string" || !player.connectCode) return [];
       try {
         const data = await api.host.postJson(endpoint, { query, variables: { cc: player.connectCode.normalize("NFKC") } });
         if (data.errors?.length || !data.data?.getUser) return [];
-        return playerIcons(data.data.getUser, player.playerIndex);
+        return playerIcons(data.data.getUser, slot);
       } catch (error) {
         api.log("[SSBMPlugin] Rank lookup failed:", error.message);
         return [];
@@ -91,8 +91,8 @@ function createRankOverlay(api, enabled) {
       return update();
     },
     game(playersInGame = []) {
-      players = playersInGame.filter(p => typeof p?.connectCode === "string" && p.connectCode &&
-        Number.isInteger(p.playerIndex) && p.playerIndex >= 0 && p.playerIndex < 4);
+      players = playersInGame.filter(p => Number.isInteger(p?.playerIndex) && p.playerIndex >= 0 && p.playerIndex < 4)
+        .sort((a, b) => a.playerIndex - b.playerIndex);
       return update();
     },
   };
