@@ -1,6 +1,6 @@
 {
   "id": "slippi:ssbm",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "entry": "dist/index.js",
   "permissions": [
     "resource:slippi:user.read",

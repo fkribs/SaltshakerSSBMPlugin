@@ -1,6 +1,6 @@
 {
   "name": "@saltshaker/plugin-ssbm",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Saltshaker plugin for Slippi/Dolphin.",
   "type": "commonjs",
   "main": "dist/index.js",

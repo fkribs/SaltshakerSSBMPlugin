@@ -43,7 +43,8 @@ function playerIcons(user, slot) {
   const main = label !== "Unranked" && label !== "Pending" && (selected.characters || []).reduce((best, c) =>
     c?.gameCount > 0 && Object.hasOwn(stocks, c.character) && (!best || c.gameCount > best.gameCount) ? c : best, null);
   const groupWidth = main ? 0.054 : 0.032;
-  const left = slot % 2 === 0 ? 0.065 : 1 - 0.065 - groupWidth;
+  // Keep each pair just outside the center timer, clear of broadcast side borders.
+  const left = slot % 2 === 0 ? 0.38 - groupWidth : 0.62;
   const centerY = 0.10 + Math.floor(slot / 2) * 0.055;
   function icon(image, offset, width, height) {
     return { image, x: (left + offset) / (1 - width), y: (centerY - height / 2) / (1 - height),
