@@ -1,3 +1,4 @@
+const { createRankOverlay } = require("./rank-overlay");
 const dpadBindings = [
   [0x01, "left"], [0x02, "right"], [0x04, "down"], [0x08, "up"],
 ];
@@ -10,6 +11,12 @@ const SSBMPlugin = {
     let currentRoomCode = null;
     let disposing = false;
     let previousButtons = 0;
+    const ranks = createRankOverlay(api, false);
+    try {
+      ranks.setEnabled((await api.settings?.get?.("rankOverlay", false)) === true);
+    } catch (error) {
+      api.log("[SSBMPlugin] Failed to read rankOverlay:", error.message);
+    }
 
     // Setting: Hang up on game end (default true)
     let hangupOnGameEnd = true;
@@ -50,6 +57,7 @@ const SSBMPlugin = {
     try {
       if (api.settings?.onChange) {
         disposeSetting = api.settings.onChange(({ key, value }) => {
+          if (key === "rankOverlay") ranks.setEnabled(value === true);
           if (key === "hangupOnGameEnd") {
             hangupOnGameEnd = value === true;
             api.log(`[SSBMPlugin] setting hangupOnGameEnd=${hangupOnGameEnd}`);
@@ -136,6 +144,7 @@ const SSBMPlugin = {
     const onGameStart = (game) => {
       previousButtons = 0;
       if (disposing) return;
+      ranks.game(game?.players);
       if (!uid) return;
 
       const roomCode = getRoomCodeFromGame(game);
@@ -159,6 +168,7 @@ const SSBMPlugin = {
     };
 
     const onGameEnd = (_payload) => {
+      ranks.game();
       previousButtons = 0;
       if (!hangupOnGameEnd) {
         api.log("[SSBMPlugin] GameEnd received; hangupOnGameEnd=false, leaving call connected.");
@@ -168,12 +178,14 @@ const SSBMPlugin = {
     };
 
     const onDolphinDisconnected = () => {
+      ranks.game();
       previousButtons = 0;
       // Rage quit / Dolphin closed / Slippi stream severed.
       emitDisconnectIfConnected("dolphin-disconnected");
     };
 
     const onDolphinError = (err) => {
+      ranks.game();
       api.log("[SSBMPlugin] dolphin error", err);
       emitDisconnectIfConnected("dolphin-error");
     };
@@ -220,6 +232,7 @@ const SSBMPlugin = {
 
     // 5) Provide onDispose for the harness
     this.onDispose = async () => {
+      await ranks.game();
       if (disposing) return;
       disposing = true;
 
