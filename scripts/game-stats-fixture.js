@@ -36,16 +36,17 @@ async function main() {
     const packaged = require(path.join(installed.path, "manifest.json"));
     assert.equal(packaged.version, manifest.version);
     assert.equal(packaged.stats.schemaVersion, manifest.statsSchemaVersion);
-    for (const permission of ["stats.report", "dolphin.frames", "dolphin.inputs"]) {
+    for (const permission of ["stats.report", "stats.import", "dolphin.frames", "dolphin.inputs"]) {
       assert.ok(manifest.permissions.includes(permission));
       assert.ok(packaged.permissions.includes(permission));
     }
     for (const slot of [0, 1]) {
       const user = { uid: "fixture" + slot, connectCode: "TST#" + slot };
       const handlers = {};
-      manager.gameStats = register({ root, getPortalOrigin: () => "fixture", notify() {},
+      manager.gameStats = register({ root, getPortalOrigin: () => "fixture", notify() {}, chooseFolder: () => null,
         ipcMain: { handle: (name, fn) => { handlers[name] = fn; } } });
-      handlers["stats:bind"](null, [{ pluginId: manifest.id, owner: crypto.randomUUID(),
+      const owner = crypto.randomUUID();
+      handlers["stats:bind"](null, [{ pluginId: manifest.id, owner,
         metrics: ["rating_ordinal", "openings", "input_frames", "omitted_openings"] }]);
       const feed = dolphinFrames();
       manager.setHostBridges({
@@ -55,6 +56,8 @@ async function main() {
       });
       await manager.runInstalledPlugin(manifest.id);
       assert.deepEqual(manager.listRunningPlugins(), [manifest.id]);
+      const status = () => handlers["stats:imports"](null, { op: "status", owner, pluginId: manifest.id });
+      assert.equal((await status()).extension, "slp");
       const parser = new SlpParser();
       parser.on("settings", feed.settings);
       parser.on("finalized-frame", feed.frame);
@@ -100,6 +103,7 @@ async function main() {
       if (process.argv.includes("--update")) reports.push({ ...expected[slot], ...facts(item.payload) });
       else assert.deepEqual(facts(item.payload), facts(expected[slot]));
       await manager.stopPlugin(manifest.id);
+      assert.equal((await status()).ready, false);
     }
     if (reports.length) fs.writeFileSync(fixture, JSON.stringify(reports, null, 2) + "\n");
     console.log(reports.length ? "Updated the two-player fixture." : "Both players' completed reports match the server fixture.");

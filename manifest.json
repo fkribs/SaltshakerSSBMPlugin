@@ -1,10 +1,11 @@
 {
   "id": "slippi-ssbm",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "stats": { "schemaVersion": 1 },
   "entry": "dist/index.js",
   "permissions": [
     "stats.report",
+    "stats.import",
     "dolphin.frames",
     "dolphin.inputs",
     "resource:slippi:user.read",

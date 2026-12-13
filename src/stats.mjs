@@ -3,7 +3,13 @@
 import { ConversionComputer, Frames, GameMode, GameEndMethod, isDead } from "@slippi/slippi-js";
 import { createAnalysis } from "./match-analysis.mjs";
 
-const code = value => String(value || "").trim().toUpperCase();
+export const code = value => typeof value === "string" ? value.normalize("NFKC").trim().toUpperCase() : "";
+
+export function replayIdentity(user) {
+  const uid = typeof user?.uid === "string" ? user.uid.trim() : "";
+  const connectCode = code(user?.connectCode ?? user?.connect_code);
+  return { uid, connectCode };
+}
 const hundredths = value => Math.round(value * 100) / 100;
 const elapsed = frame => Math.max(0, Math.round((frame - Frames.FIRST_PLAYABLE) * 1000 / 60));
 
@@ -132,6 +138,22 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
         game.previous?.frame !== last || game.next !== last + 1) return abort();
     const { players, draft, deaths, stageId, extended } = game;
     let { partial } = game;
+    if (evidence.gameEndMethod === GameEndMethod.NO_CONTEST) {
+      // Only a recorded L+R+A+Start with an actual participant identifies a quitter.
+      // A disconnect, missing ending or unfinished game cannot decide the outcome.
+      const quitSlot = evidence.lrasInitiatorIndex;
+      if (partial || !players.some(p => p.slot === quitSlot) ||
+          !draft.supportsMetric?.("rage_quits") || !draft.supportsMetric("opponent_quits")) return abort();
+      game = null;
+      draft.complete({ durationMs: elapsed(last), mode: "singles",
+        dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
+        finish: { method: evidence.gameEndMethod, finalFrame: last, quitSlot },
+        players: players.map(({ slot, identity, dimensions }) => ({
+          slot, identity, dimensions, outcome: "no_contest", final: {},
+          metrics: { rage_quits: Number(slot === quitSlot), opponent_quits: Number(slot !== quitSlot) }
+        })), pairs: [], events: [], partial: false });
+      return;
+    }
     const won = winner(players, evidence);
     if (!won) return abort();
     const events = [];

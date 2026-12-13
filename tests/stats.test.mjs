@@ -87,6 +87,28 @@ test("spectators, unsupported settings, LRAS, unresolved and fractional ties sta
   }
 });
 
+test("only an explicit player LRAS gives complementary private quit counts and no winner", () => {
+  for (const quit of [0, 1, -1, 2, undefined]) {
+    for (const supports of [true, false]) {
+      const f = fixture("a", null, () => supports);
+      f.collector.start(f.settings);
+      for (let n = -123; n <= 20; n++) f.frame(n, 3, 50);
+      f.collector.end({ gameEndMethod: 7, lrasInitiatorIndex: quit }, 20);
+      if (!supports || ![0, 1].includes(quit)) {
+        assert.equal(f.result(), null);
+        continue;
+      }
+      const game = f.result();
+      assert.equal(game.finish.quitSlot, quit);
+      assert.deepEqual(game.players.map(p => p.outcome), ["no_contest", "no_contest"]);
+      assert.deepEqual(game.players[quit].metrics, { rage_quits: 1, opponent_quits: 0 });
+      assert.deepEqual(game.players[1 - quit].metrics, { rage_quits: 0, opponent_quits: 1 });
+      assert.deepEqual(game.events, []);
+      assert.deepEqual(game.pairs, []);
+    }
+  }
+});
+
 test("a gap retains a decisive timeout without inventing counters", () => {
   const f = fixture();
   f.collector.start(f.settings);

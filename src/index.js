@@ -4,6 +4,11 @@ const dpadBindings = [
 ];
 
 const SSBMPlugin = {
+  async readReplay(bytes, identity, metrics, preview) {
+    const { readReplay } = await import("./replay.mjs");
+    return readReplay(bytes, identity, metrics, preview);
+  },
+
   async onInit(api) {
     api.log("[SSBMPlugin] Initializing...");
 
@@ -112,8 +117,17 @@ const SSBMPlugin = {
     let stopStats;
     if (api.stats && api.host.dolphin.watchFrames) {
       try {
-        const { createStatsCollector } = await import("./stats.mjs");
+        const { createStatsCollector, replayIdentity } = await import("./stats.mjs");
         stopStats = api.host.dolphin.watchFrames(createStatsCollector(api, uid, connectCode, profiles));
+        const identity = replayIdentity(user);
+        if (identity.uid || identity.connectCode) api.stats.registerImporter?.({
+          extension: "slp", identity,
+          excludeFolderNames: ["Spectate"], excludePaths: [spectateFolder],
+          async verifyIdentity() {
+            const current = replayIdentity(await api.host.file.readJson("slippiUserFile"));
+            return current.uid === identity.uid && current.connectCode === identity.connectCode;
+          }
+        });
       } catch (error) {
         api.log("[SSBMPlugin] Game stats unavailable:", error.message);
       }
