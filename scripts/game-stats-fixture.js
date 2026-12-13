@@ -10,7 +10,9 @@ const client = createRequire(path.resolve(__dirname, "../../SaltshakerClient/pac
 const { SlpParser, Command } = client("@slippi/slippi-js");
 const register = client("./bridges/gameStatsBridge");
 const dolphinFrames = client("./bridges/dolphinFrames");
-const expected = require("../../SaltshakerServer/SaltshakerServer.Tests/Fixtures/GameStatsFixture.json");
+const fixture = require.resolve("../../SaltshakerServer/SaltshakerServer.Tests/Fixtures/GameStatsFixture.json");
+const expected = require(fixture);
+const reports = [];
 const catalog = path.resolve(__dirname, "../../SaltshakerPlugins");
 const manifest = require(path.join(catalog, "catalog/plugins/slippi-ssbm.json"));
 
@@ -21,6 +23,11 @@ async function main() {
     // Use the desktop's actual installer, permission checks and sandbox.
     client.cache[client.resolve("electron")] = { loaded: true, exports: { app: { getPath: () => root } } };
     client.cache[client.resolve("electron-log")] = { loaded: true, exports: { info() {}, warn() {}, error: console.error } };
+    client.cache[client.resolve("./bridges/postJson")] = { loaded: true, exports: async (_, { variables }) => ({
+      data: { getUser: { rankedNetplayProfile: {
+        ratingUpdateCount: 10, ratingOrdinal: variables.cc === "TST#0" ? 1501.25 : 1672.75
+      } } }
+    }) };
     const PluginManager = client("./PluginManager");
     const manager = new PluginManager({ getWebContents: () => ({ send() {} }) }, null,
       { get: (_plugin, _key, fallback) => fallback });
@@ -29,7 +36,7 @@ async function main() {
     const packaged = require(path.join(installed.path, "manifest.json"));
     assert.equal(packaged.version, manifest.version);
     assert.equal(packaged.stats.schemaVersion, manifest.statsSchemaVersion);
-    for (const permission of ["stats.report", "dolphin.frames"]) {
+    for (const permission of ["stats.report", "dolphin.frames", "dolphin.inputs"]) {
       assert.ok(manifest.permissions.includes(permission));
       assert.ok(packaged.permissions.includes(permission));
     }
@@ -38,7 +45,8 @@ async function main() {
       const handlers = {};
       manager.gameStats = register({ root, getPortalOrigin: () => "fixture", notify() {},
         ipcMain: { handle: (name, fn) => { handlers[name] = fn; } } });
-      handlers["stats:bind"](null, [{ pluginId: manifest.id, owner: crypto.randomUUID() }]);
+      handlers["stats:bind"](null, [{ pluginId: manifest.id, owner: crypto.randomUUID(),
+        metrics: ["rating_ordinal", "openings", "input_frames", "omitted_openings"] }]);
       const feed = dolphinFrames();
       manager.setHostBridges({
         fileBridge: { readJson: async () => user },
@@ -57,12 +65,18 @@ async function main() {
           connectCode: "TST#" + playerIndex, startStocks: 4, characterId: playerIndex ? 20 : 2 })),
         matchInfo: { matchId: "test-match", gameNumber: 1, tiebreakerNumber: 0 }
       });
+      await new Promise(resolve => setImmediate(resolve));
       for (let frame = -123; frame <= 1800; frame++) {
         for (const playerIndex of [0, 1]) {
+          parser.handleCommand(Command.PRE_FRAME_UPDATE, { frame, playerIndex, isFollower: false,
+            physicalButtons: frame === 60 ? 3 : 0, joystickX: frame === 120 ? 1 : 0,
+            joystickY: 0, cStickX: 0, cStickY: 0, physicalLTrigger: 0, physicalRTrigger: 0 });
           const hit = playerIndex === 1 && frame >= 0 && frame % 450 === 449;
+          const death = playerIndex === 1 && frame > 0 && frame % 450 === 0;
           const attacking = playerIndex === 0 && frame >= 0 && frame % 450 >= 445;
           parser.handleCommand(Command.POST_FRAME_UPDATE, { frame, playerIndex, isFollower: false,
-            percent: hit ? 75.25 : 0, lastHitBy: hit ? 0 : 255, actionStateId: hit ? 75 : attacking ? 44 : 14,
+            percent: hit ? 75.25 : 0, lastHitBy: hit ? 0 : 255, actionStateId: hit ? 75 : death ? 1 : attacking ? 44 : frame === 20 ? 65 : 14,
+            lCancelStatus: frame === 20 ? playerIndex + 1 : 0,
             actionStateCounter: frame % 450, lastAttackLanded: 2, stocksRemaining: playerIndex ? 4 - Math.max(0, Math.floor(frame / 450)) : 4 });
         }
         parser.handleCommand(Command.FRAME_BOOKEND, { frame, latestFinalizedFrame: frame - 4 });
@@ -74,11 +88,21 @@ async function main() {
       assert.equal(item.payload.localSlot, slot);
       assert.equal(item.payload.pairs[0].metrics.damage_dealt, 301);
       assert.equal(item.payload.pairs[0].metrics.kos, 4);
+      assert.equal(item.payload.players[0].metrics.rating_ordinal, 1501.25);
+      assert.equal(item.payload.players[1].metrics.rating_ordinal, 1672.75);
+      assert.equal(item.payload.players[0].metrics.inputs, 3);
+      assert.equal(item.payload.players[0].metrics.digital_inputs, 2);
+      assert.equal(item.payload.players[0].metrics.l_cancels, 1);
+      assert.equal(item.payload.players[1].metrics.l_cancels, 0);
+      assert.equal(item.payload.pairs[0].metrics.neutral_wins, 4);
+      assert.doesNotMatch(JSON.stringify(item.payload), /TST#|fixture[01]|joystickX|physicalButtons/);
       const facts = ({ reportId, startedUtc, endedUtc, ...data }) => data;
-      assert.deepEqual(facts(item.payload), facts(expected[slot]));
+      if (process.argv.includes("--update")) reports.push({ ...expected[slot], ...facts(item.payload) });
+      else assert.deepEqual(facts(item.payload), facts(expected[slot]));
       await manager.stopPlugin(manifest.id);
     }
-    console.log("Both players' completed reports match the server fixture.");
+    if (reports.length) fs.writeFileSync(fixture, JSON.stringify(reports, null, 2) + "\n");
+    console.log(reports.length ? "Updated the two-player fixture." : "Both players' completed reports match the server fixture.");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

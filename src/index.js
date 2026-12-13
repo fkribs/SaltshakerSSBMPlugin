@@ -1,4 +1,4 @@
-const { createRankOverlay } = require("./rank-overlay");
+const { createProfileLookup, createRankOverlay } = require("./rank-overlay");
 const dpadBindings = [
   [0x01, "left"], [0x02, "right"], [0x04, "down"], [0x08, "up"],
 ];
@@ -11,7 +11,8 @@ const SSBMPlugin = {
     let currentRoomCode = null;
     let disposing = false;
     let previousButtons = 0;
-    const ranks = createRankOverlay(api, false);
+    const profiles = createProfileLookup(api);
+    const ranks = createRankOverlay(api, false, profiles);
     try {
       ranks.setEnabled((await api.settings?.get?.("rankOverlay", false)) === true);
     } catch (error) {
@@ -112,7 +113,7 @@ const SSBMPlugin = {
     if (api.stats && api.host.dolphin.watchFrames) {
       try {
         const { createStatsCollector } = await import("./stats.mjs");
-        stopStats = api.host.dolphin.watchFrames(createStatsCollector(api, uid, connectCode));
+        stopStats = api.host.dolphin.watchFrames(createStatsCollector(api, uid, connectCode, profiles));
       } catch (error) {
         api.log("[SSBMPlugin] Game stats unavailable:", error.message);
       }
@@ -154,7 +155,7 @@ const SSBMPlugin = {
     const onGameStart = (game) => {
       previousButtons = 0;
       if (disposing) return;
-      ranks.game(game?.players);
+      ranks.game(game?.players, game?.matchInfo);
       if (!uid) return;
 
       const roomCode = getRoomCodeFromGame(game);

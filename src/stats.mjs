@@ -1,6 +1,7 @@
 // Named ESM imports let the plugin bundle just the Slippi analysis it needs.
 // The sandbox has no Node require, file reader or second Dolphin connection.
-import { ConversionComputer, Frames, GameMode, GameEndMethod } from "@slippi/slippi-js";
+import { ConversionComputer, Frames, GameMode, GameEndMethod, isDead } from "@slippi/slippi-js";
+import { createAnalysis } from "./match-analysis.mjs";
 
 const code = value => String(value || "").trim().toUpperCase();
 const hundredths = value => Math.round(value * 100) / 100;
@@ -29,7 +30,7 @@ function winner(players, end) {
   }
 }
 
-export function createStatsCollector(api, uid, connectCode) {
+export function createStatsCollector(api, uid, connectCode, profiles) {
   let game;
   function abort() {
     game?.draft.abort();
@@ -50,15 +51,35 @@ export function createStatsCollector(api, uid, connectCode) {
     const gameKey = [info.matchId, info.gameNumber, info.tiebreakerNumber].join(":");
     const draft = api.stats.begin({ schemaVersion: 1, gameKey, localSlot: local.playerIndex });
     if (!draft) return false;
+    // The original v1 server rejects additional fields. Keep the 1.5 report
+    // format until the active portal advertises the expanded definitions.
+    const extended = ["rating_ordinal", "openings", "input_frames", "omitted_openings"]
+      .every(key => draft.supportsMetric?.(key));
     game = {
-      draft, stageId, next: Frames.FIRST, previous: null, partial: false,
-      conversions: new ConversionComputer(), deaths: [], touched: new Set(),
+      draft, extended, stageId, next: Frames.FIRST, previous: null, partial: false,
+      conversions: new ConversionComputer(), analysis: createAnalysis(settings, extended),
+      deaths: [], touched: new Set(), stockStarts: new Map(),
       players: players.map(p => ({
         slot: p.playerIndex, identity: p.userId ? "uid:" + p.userId : "code:" + code(p.connectCode),
         dimensions: { character: p.characterId }, metrics: {}
       }))
     };
     game.conversions.setup(settings);
+    if (extended && profiles) {
+      for (const [i, player] of players.entries()) {
+        const metrics = game.players[i].metrics;
+        // Snapshot only a placed current-season profile. Never wait at game end,
+        // carry an old season forward, or attach a late result to the next game.
+        profiles.lookup(player, info).then(user => {
+          if (game?.draft !== draft || !draft.active) return;
+          const current = user?.rankedNetplayProfile;
+          const rating = current?.ratingOrdinal;
+          if (Number.isInteger(current?.ratingUpdateCount) && current.ratingUpdateCount >= 5 &&
+              Number.isFinite(rating) && rating > 0 && rating <= 10000 && hundredths(rating) > 0)
+            metrics.rating_ordinal = hundredths(rating);
+        });
+      }
+    }
     return true;
   }
 
@@ -82,19 +103,24 @@ export function createStatsCollector(api, uid, connectCode) {
       if (!Number.isInteger(post.actionStateId)) game.partial = true;
     }
     if (!game.partial) {
-      // ConversionComputer only reads the preceding frame. Do not retain a replay.
-      try { game.conversions.processFrame(input, { [number - 1]: game.previous }); }
+      // Slippi's computers only need the preceding frame, not an entire replay.
+      const previous = { [number - 1]: game.previous };
+      try { game.conversions.processFrame(input, previous); }
       catch { game.partial = true; }
+      try { if (game.extended) game.analysis?.frame(input, previous); }
+      catch { game.analysis = null; }
     }
     game.previous = input;
     for (const player of game.players) {
       const { slot } = player;
-      const { percent, stocksRemaining, lastHitBy } = input.players[slot].post;
+      const { percent, stocksRemaining, lastHitBy, actionStateId } = input.players[slot].post;
       const prior = player.final;
       if (!game.partial && prior && prior.stocks > stocksRemaining) {
-        game.deaths.push({ slot, frame: number, percent: prior.percent, untouched: !game.touched.has(slot) });
+        game.deaths.push({ slot, frame: number, percent: prior.percent, untouched: !game.touched.has(slot),
+          start: game.stockStarts.get(slot), animation: actionStateId });
+        game.stockStarts.delete(slot);
         game.touched.delete(slot);
-      }
+      } else if (!game.stockStarts.has(slot) && !isDead(actionStateId)) game.stockStarts.set(slot, number);
       if (percent !== 0 || lastHitBy !== 255) game.touched.add(slot);
       player.final = { stocks: stocksRemaining, percent };
     }
@@ -104,11 +130,12 @@ export function createStatsCollector(api, uid, connectCode) {
   function end(evidence, last) {
     if (!game?.draft.active || !evidence || !Number.isInteger(last) || last < 1 ||
         game.previous?.frame !== last || game.next !== last + 1) return abort();
-    const { players, draft, deaths, stageId } = game;
+    const { players, draft, deaths, stageId, extended } = game;
     let { partial } = game;
     const won = winner(players, evidence);
     if (!won) return abort();
-    const events = [], pairs = [];
+    const events = [];
+    let pairs = [];
     for (const p of players) {
       p.outcome = p === won ? "win" : "loss";
       p.metrics.stocks_lost = 4 - p.final.stocks;
@@ -116,7 +143,11 @@ export function createStatsCollector(api, uid, connectCode) {
     }
     let conversions;
     if (!partial) {
-      try { conversions = game.conversions.fetch(); }
+      try {
+        conversions = game.conversions.fetch();
+        if (!game.analysis) partial = true;
+        else pairs = game.analysis.summarize(players, conversions, last);
+      }
       catch { partial = true; }
     }
     if (!partial) {
@@ -124,28 +155,44 @@ export function createStatsCollector(api, uid, connectCode) {
         const ko = conversions.find(c => c.didKill && c.playerIndex === death.slot && c.endFrame === death.frame);
         const actor = ko?.lastHitBy ?? null;
         const kind = actor !== null ? "ko" : death.untouched && death.percent === 0 ? "sd" : "unknown";
-        events.push({ seq: events.length, atMs: elapsed(death.frame), kind, target: death.slot,
-          actor, percent: hundredths(death.percent) });
+        const details = {};
+        if (death.start != null) details.start_ms = elapsed(death.start);
+        if (death.animation >= 0 && death.animation <= 10) details.death_animation = death.animation;
+        const move = ko?.moves.at(-1)?.moveId;
+        if (Number.isInteger(move) && move > 0 && move <= 255) details.move_id = move;
+        events.push({ atMs: elapsed(death.frame), kind, target: death.slot,
+          actor, percent: hundredths(death.percent), ...(extended ? { details } : {}) });
       }
       for (const p of players) {
-        const opponent = players.find(o => o !== p);
         const losses = events.filter(e => e.target === p.slot);
         if (losses.every(e => e.kind !== "unknown"))
           p.metrics.self_destructs = losses.filter(e => e.kind === "sd").length;
-        let damage = 0;
-        for (const conversion of conversions) {
-          if (conversion.playerIndex !== opponent.slot) continue;
-          for (const move of conversion.moves) if (move.playerIndex === p.slot) damage += move.damage;
-        }
-        pairs.push({ from: p.slot, to: opponent.slot, metrics: {
-          damage_dealt: hundredths(damage), kos: events.filter(e => e.actor === p.slot).length
-        } });
+      }
+      // Reserve room for every stock and the complete totals within the host's
+      // 64 KiB limit, including unusually long games with hundreds of openings.
+      const kinds = { "neutral-win": "neutral_win", "counter-attack": "counter_hit", trade: "trade" };
+      for (const c of extended ? conversions.slice(0, 200) : []) {
+        const details = { start_ms: elapsed(c.startFrame), start_percent: hundredths(c.startPercent),
+          moves: c.moves.length, damage: hundredths(c.moves.reduce((sum, move) => sum + move.damage, 0)) };
+        if (c.endFrame == null) details.unfinished = 1;
+        events.push({ atMs: elapsed(c.endFrame ?? last), kind: kinds[c.openingType] ?? "opening",
+          target: c.playerIndex, actor: c.lastHitBy, percent: hundredths(c.endPercent ?? c.currentPercent), details });
+      }
+      events.sort((a, b) => a.atMs - b.atMs);
+      events.forEach((e, seq) => { e.seq = seq; });
+    } else {
+      // A partial game carries only final stock evidence and independent profile snapshots.
+      for (const p of players) {
+        const { stocks_lost, rating_ordinal } = p.metrics;
+        p.metrics = { stocks_lost };
+        if (rating_ordinal != null) p.metrics.rating_ordinal = rating_ordinal;
       }
     }
     game = null;
     draft.complete({ durationMs: elapsed(last), mode: "singles",
       dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
-      finish: { method: evidence.gameEndMethod, finalFrame: last }, players, pairs, events, partial });
+      finish: { method: evidence.gameEndMethod, finalFrame: last }, players, pairs, events, partial,
+      ...(extended && conversions?.length > 200 && !partial ? { metrics: { omitted_openings: conversions.length - 200 } } : {}) });
   }
   return { start, frame, end, abort };
 }

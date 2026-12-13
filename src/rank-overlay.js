@@ -55,8 +55,42 @@ function playerIcons(user, slot) {
   return icons;
 }
 
-function createRankOverlay(api, enabled) {
+// GameStart and the local frame feed can arrive in either order. Share the same
+// request within that game only, so a rematch gets a fresh rating.
+function createProfileLookup(api) {
+  const pending = new Map();
+  let current;
+  async function request(cc) {
+    try {
+      const result = await api.host.postJson(endpoint, { query, variables: { cc } });
+      return result.errors?.length ? null : result.data?.getUser ?? null;
+    } catch (error) {
+      api.log("[SSBMPlugin] Rank lookup failed:", error.message);
+      return null;
+    }
+  }
+  function clear() {
+    pending.clear();
+    current = undefined;
+  }
+  function lookup(player, info) {
+    const cc = typeof player.connectCode === "string" && player.connectCode.normalize("NFKC").trim().toUpperCase();
+    if (!cc) return Promise.resolve(null);
+    if (!info?.matchId) return request(cc);
+    const key = JSON.stringify([info.matchId, info.gameNumber, info.tiebreakerNumber]);
+    if (current !== key) {
+      clear();
+      current = key;
+    }
+    if (!pending.has(cc)) pending.set(cc, request(cc));
+    return pending.get(cc);
+  }
+  return { lookup, clear };
+}
+
+function createRankOverlay(api, enabled, profiles = createProfileLookup(api)) {
   let players = [];
+  let matchInfo;
   let generation = 0;
   let displayed = false;
   async function refresh() {
@@ -69,9 +103,8 @@ function createRankOverlay(api, enabled) {
     const elements = await Promise.all(players.map(async (player, slot) => {
       if (typeof player.connectCode !== "string" || !player.connectCode) return [];
       try {
-        const data = await api.host.postJson(endpoint, { query, variables: { cc: player.connectCode.normalize("NFKC") } });
-        if (data.errors?.length || !data.data?.getUser) return [];
-        return playerIcons(data.data.getUser, slot);
+        const user = await profiles.lookup(player, matchInfo);
+        return user ? playerIcons(user, slot) : [];
       } catch (error) {
         api.log("[SSBMPlugin] Rank lookup failed:", error.message);
         return [];
@@ -91,11 +124,13 @@ function createRankOverlay(api, enabled) {
       enabled = value;
       return update();
     },
-    game(playersInGame = []) {
+    game(playersInGame = [], info) {
+      matchInfo = info;
+      if (!playersInGame.length) profiles.clear();
       players = playersInGame.filter(p => Number.isInteger(p?.playerIndex) && p.playerIndex >= 0 && p.playerIndex < 4)
         .sort((a, b) => a.playerIndex - b.playerIndex);
       return update();
     },
   };
 }
-module.exports = { createRankOverlay, playerIcons, rank };
+module.exports = { createProfileLookup, createRankOverlay, playerIcons, rank };
