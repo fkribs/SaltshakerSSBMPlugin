@@ -108,6 +108,16 @@ const SSBMPlugin = {
       api.log("[SSBMPlugin] Failed to read spectateFolder setting (non-fatal)", e);
     }
 
+    let stopStats;
+    if (api.stats && api.host.dolphin.watchFrames) {
+      try {
+        const { createStatsCollector } = await import("./stats.mjs");
+        stopStats = api.host.dolphin.watchFrames(createStatsCollector(api, uid, connectCode));
+      } catch (error) {
+        api.log("[SSBMPlugin] Game stats unavailable:", error.message);
+      }
+    }
+
     // 2) Subscribe to Dolphin events (include Disconnected + Error)
     const dolphinEvents = ["GameStart", "GameEnd", "Disconnected", "Error", "PlayerInput"];
     await api.host.dolphin.subscribe({ events: dolphinEvents });
@@ -246,6 +256,7 @@ const SSBMPlugin = {
       }
 
       // Stop receiving forwarded events
+      stopStats?.();
       disposeInput();
       try { disposeStart(); } catch (e) { api.log("[SSBMPlugin] disposeStart error", e); }
       try { disposeEnd(); } catch (e) { api.log("[SSBMPlugin] disposeEnd error", e); }
