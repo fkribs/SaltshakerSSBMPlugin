@@ -6,6 +6,18 @@ import { createAnalysis } from "./match-analysis.mjs";
 export const code = value => typeof value === "string" ? value.normalize("NFKC").trim().toUpperCase() : "";
 export const playerIdentity = p => p.userId ? "uid:" + p.userId : "code:" + code(p.connectCode);
 
+// Only an opponent's visible connect code can serve as a private history label.
+// A UID is for matching only, even when the code is missing.
+export function playerReference(player, localSlot, supportsPlayerHandles) {
+  const slot = player.playerIndex;
+  const ref = { slot, identity: playerIdentity(player) };
+  if (supportsPlayerHandles && slot !== localSlot) {
+    const handle = code(player.connectCode);
+    if (handle.length <= 32 && /^[A-Z0-9]+#[0-9]+$/.test(handle)) ref.handle = handle;
+  }
+  return ref;
+}
+
 export function replayIdentity(user) {
   const uid = typeof user?.uid === "string" ? user.uid.trim() : "";
   const connectCode = code(user?.connectCode ?? user?.connect_code);
@@ -70,7 +82,7 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       conversions: new ConversionComputer(), analysis: createAnalysis(settings, extended),
       deaths: [], stocks: new Map(),
       players: players.map(p => ({
-        slot: p.playerIndex, identity: playerIdentity(p),
+        ...playerReference(p, local.playerIndex, draft.supportsPlayerHandles),
         dimensions: { character: p.characterId }, metrics: {}
       }))
     };
@@ -158,8 +170,8 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       draft.complete({ durationMs: elapsed(last), mode: "singles",
         dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
         finish: { method: evidence.gameEndMethod, finalFrame: last, quitSlot },
-        players: players.map(({ slot, identity, dimensions }) => ({
-          slot, identity, dimensions, outcome: "no_contest", final: {},
+        players: players.map(({ slot, identity, handle, dimensions }) => ({
+          slot, identity, ...(handle && { handle }), dimensions, outcome: "no_contest", final: {},
           metrics: { rage_quits: Number(slot === quitSlot), opponent_quits: Number(slot !== quitSlot) }
         })), pairs: [], events: [], partial: false });
       return;

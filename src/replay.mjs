@@ -1,5 +1,5 @@
 import { SlippiGame, Frames, GameEndMethod } from "@slippi/slippi-js";
-import { code, createStatsCollector, playerIdentity, replayIdentity } from "./stats.mjs";
+import { code, createStatsCollector, playerReference, replayIdentity } from "./stats.mjs";
 
 // Match the configured account, never an arbitrary player from the first file.
 // A missing or contradictory identifier cannot downgrade a UID check to a code check.
@@ -14,7 +14,7 @@ export function ownsReplay(players, identity) {
 
 // Both phases run in the import worker with no profile service or filesystem access.
 // Check the header, terminal event and metadata before decoding thousands of frames.
-export function readReplay(bytes, { uid, connectCode }, metrics, preview) {
+export function readReplay(bytes, { uid, connectCode }, metrics, preview, supportsPlayerHandles = false) {
   const replay = new SlippiGame(bytes);
   const end = replay.getGameEnd({ skipProcessing: true });
   const settings = replay.getSettings();
@@ -31,7 +31,7 @@ export function readReplay(bytes, { uid, connectCode }, metrics, preview) {
     begin(fields) {
       initial = fields;
       return {
-        active: true, supportsMetric: key => metrics.includes(key), abort() {},
+        active: true, supportsPlayerHandles, supportsMetric: key => metrics.includes(key), abort() {},
         complete(body) {
           if (!body.partial) result = { ...body, ...initial, startedUtc: new Date(start).toISOString() };
         }
@@ -42,7 +42,7 @@ export function readReplay(bytes, { uid, connectCode }, metrics, preview) {
   if (!collector.start(settings) || initial.gameKey.startsWith("local:")) return null;
   if (preview) return {
     gameKey: initial.gameKey, startedUtc: new Date(start).toISOString(),
-    players: settings.players.map(p => ({ slot: p.playerIndex, identity: playerIdentity(p) }))
+    players: settings.players.map(p => playerReference(p, initial.localSlot, supportsPlayerHandles))
   };
   const frames = replay.getFrames();
   const last = replay.getLatestFrame()?.frame;

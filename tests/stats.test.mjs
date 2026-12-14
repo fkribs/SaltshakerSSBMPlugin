@@ -1,16 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createStatsCollector } from "../src/stats.mjs";
+import { createStatsCollector, playerReference } from "../src/stats.mjs";
 import { createProfileLookup, createRankOverlay } from "../src/rank-overlay.js";
 
-function fixture(local = "a", profiles, supportsMetric = () => true) {
+function fixture(local = "a", profiles, supportsMetric = () => true, supportsPlayerHandles = false) {
   let result = null;
   const settings = { gameMode: 8, stageId: 31, isTeams: false, startingTimerSeconds: 480,
     matchInfo: { matchId: "match", gameNumber: 2, tiebreakerNumber: 0 },
     players: ["a", "b"].map((userId, playerIndex) => ({ userId, playerIndex, type: 0,
       characterId: 2, startStocks: 4, connectCode: userId + "#123" })) };
   const collector = createStatsCollector({ stats: { begin: initial => ({
-    active: true, supportsMetric, abort() {}, complete: facts => { result = { ...initial, ...facts }; }
+    active: true, supportsMetric, supportsPlayerHandles, abort() {}, complete: facts => { result = { ...initial, ...facts }; }
   }) } }, local, "", profiles);
   function frame(n, stocks, percent, other = 0, hit = false, post = {}) {
     return collector.frame({ frame: n, players: [
@@ -22,6 +22,20 @@ function fixture(local = "a", profiles, supportsMetric = () => true) {
   }
   return { collector, settings, frame, result: () => result };
 }
+
+test("history labels use only a validated opponent connect code when the host supports it", () => {
+  for (const handles of [false, true]) {
+    const f = fixture("b", undefined, undefined, handles);
+    f.settings.players[0].connectCode = " ａｂＣ＃１２３ ";
+    f.collector.start(f.settings);
+    f.frame(28761, 3, 60);
+    f.collector.end({ gameEndMethod: 1 }, 28761);
+    assert.equal(f.result().players[0].handle, handles ? "ABC#123" : undefined);
+    assert.equal(f.result().players[1].handle, undefined);
+  }
+  for (const connectCode of [null, "uid:123", "bad#<x>", "a".repeat(31) + "#1"])
+    assert.equal(playerReference({ playerIndex: 1, userId: "secret", connectCode }, 0, true).handle, undefined);
+});
 
 test("both slots report the same game, sums survive stock resets, ambiguous deaths are missing", () => {
   for (const local of ["a", "b"]) {
