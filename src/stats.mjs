@@ -4,6 +4,7 @@ import { ConversionComputer, Frames, GameMode, GameEndMethod, isDead } from "@sl
 import { createAnalysis } from "./match-analysis.mjs";
 
 export const code = value => typeof value === "string" ? value.normalize("NFKC").trim().toUpperCase() : "";
+export const playerIdentity = p => p.userId ? "uid:" + p.userId : "code:" + code(p.connectCode);
 
 export function replayIdentity(user) {
   const uid = typeof user?.uid === "string" ? user.uid.trim() : "";
@@ -12,6 +13,9 @@ export function replayIdentity(user) {
 }
 const hundredths = value => Math.round(value * 100) / 100;
 const elapsed = frame => Math.max(0, Math.round((frame - Frames.FIRST_PLAYABLE) * 1000 / 60));
+// Slippi uses 6 for no attacker in real matches. Keep accepting 0xff for compatibility.
+// Missing or unrecognized values aren't evidence of an untouched stock.
+const unassisted = post => post.percent === 0 && (post.lastHitBy === 6 || post.lastHitBy === 255);
 
 function winner(players, end) {
   const [a, b] = players;
@@ -64,9 +68,9 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
     game = {
       draft, extended, stageId, next: Frames.FIRST, previous: null, partial: false,
       conversions: new ConversionComputer(), analysis: createAnalysis(settings, extended),
-      deaths: [], touched: new Set(), stockStarts: new Map(),
+      deaths: [], stocks: new Map(),
       players: players.map(p => ({
-        slot: p.playerIndex, identity: p.userId ? "uid:" + p.userId : "code:" + code(p.connectCode),
+        slot: p.playerIndex, identity: playerIdentity(p),
         dimensions: { character: p.characterId }, metrics: {}
       }))
     };
@@ -119,15 +123,21 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
     game.previous = input;
     for (const player of game.players) {
       const { slot } = player;
-      const { percent, stocksRemaining, lastHitBy, actionStateId } = input.players[slot].post;
+      const { post } = input.players[slot];
+      const { percent, stocksRemaining, actionStateId } = post;
       const prior = player.final;
-      if (!game.partial && prior && prior.stocks > stocksRemaining) {
-        game.deaths.push({ slot, frame: number, percent: prior.percent, untouched: !game.touched.has(slot),
-          start: game.stockStarts.get(slot), animation: actionStateId });
-        game.stockStarts.delete(slot);
-        game.touched.delete(slot);
-      } else if (!game.stockStarts.has(slot) && !isDead(actionStateId)) game.stockStarts.set(slot, number);
-      if (percent !== 0 || lastHitBy !== 255) game.touched.add(slot);
+      const stock = game.stocks.get(slot);
+      if (prior && prior.stocks > stocksRemaining) {
+        game.deaths.push({ slot, frame: number, percent: prior.percent,
+          untouched: stock?.untouched && unassisted(post), start: stock?.start, animation: actionStateId });
+        game.stocks.delete(slot);
+      } else if (stock || !isDead(actionStateId)) {
+        // Death animations can still carry the old stock's damage and attacker.
+        // Start tracking the next stock on respawn, just as Slippi does.
+        const active = stock ?? { start: number, untouched: true };
+        if (!stock) game.stocks.set(slot, active);
+        if (number >= Frames.FIRST_PLAYABLE && !unassisted(post)) active.untouched = false;
+      }
       player.final = { stocks: stocksRemaining, percent };
     }
     return true;

@@ -1,4 +1,5 @@
 const { createProfileLookup, createRankOverlay } = require("./rank-overlay");
+const { replayRatings } = require("./replay-ratings");
 const dpadBindings = [
   [0x01, "left"], [0x02, "right"], [0x04, "down"], [0x08, "up"],
 ];
@@ -122,6 +123,7 @@ const SSBMPlugin = {
         const identity = replayIdentity(user);
         if (identity.uid || identity.connectCode) api.stats.registerImporter?.({
           extension: "slp", identity,
+          enrichment: replayRatings(api),
           excludeFolderNames: ["Spectate"], excludePaths: [spectateFolder],
           async verifyIdentity() {
             const current = replayIdentity(await api.host.file.readJson("slippiUserFile"));

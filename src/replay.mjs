@@ -1,5 +1,5 @@
 import { SlippiGame, Frames, GameEndMethod } from "@slippi/slippi-js";
-import { code, createStatsCollector, replayIdentity } from "./stats.mjs";
+import { code, createStatsCollector, playerIdentity, replayIdentity } from "./stats.mjs";
 
 // Match the configured account, never an arbitrary player from the first file.
 // A missing or contradictory identifier cannot downgrade a UID check to a code check.
@@ -40,7 +40,10 @@ export function readReplay(bytes, { uid, connectCode }, metrics, preview) {
   };
   const collector = createStatsCollector({ stats }, uid, connectCode);
   if (!collector.start(settings) || initial.gameKey.startsWith("local:")) return null;
-  if (preview) return { gameKey: initial.gameKey };
+  if (preview) return {
+    gameKey: initial.gameKey, startedUtc: new Date(start).toISOString(),
+    players: settings.players.map(p => ({ slot: p.playerIndex, identity: playerIdentity(p) }))
+  };
   const frames = replay.getFrames();
   const last = replay.getLatestFrame()?.frame;
   if (!Number.isInteger(last) || last < 1 || last > 36000) return null;

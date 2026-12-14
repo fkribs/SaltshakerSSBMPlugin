@@ -133,4 +133,4 @@ function createRankOverlay(api, enabled, profiles = createProfileLookup(api)) {
     },
   };
 }
-module.exports = { createProfileLookup, createRankOverlay, playerIcons, rank };
+module.exports = { createProfileLookup, createRankOverlay, playerIcons, rank, endpoint };

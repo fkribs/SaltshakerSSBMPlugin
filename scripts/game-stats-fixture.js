@@ -47,7 +47,8 @@ async function main() {
         ipcMain: { handle: (name, fn) => { handlers[name] = fn; } } });
       const owner = crypto.randomUUID();
       handlers["stats:bind"](null, [{ pluginId: manifest.id, owner,
-        metrics: ["rating_ordinal", "openings", "input_frames", "omitted_openings"] }]);
+        metrics: ["rating_ordinal", "openings", "input_frames", "omitted_openings",
+          "rating_estimate", "rating_season_start", "rating_estimated_at", "rating_final"] }]);
       const feed = dolphinFrames();
       manager.setHostBridges({
         fileBridge: { readJson: async () => user },
@@ -58,6 +59,7 @@ async function main() {
       assert.deepEqual(manager.listRunningPlugins(), [manifest.id]);
       const status = () => handlers["stats:imports"](null, { op: "status", owner, pluginId: manifest.id });
       assert.equal((await status()).extension, "slp");
+      assert.equal((await status()).canEnrich, true);
       const parser = new SlpParser();
       parser.on("settings", feed.settings);
       parser.on("finalized-frame", feed.frame);
@@ -100,8 +102,9 @@ async function main() {
       assert.equal(item.payload.pairs[0].metrics.neutral_wins, 4);
       assert.doesNotMatch(JSON.stringify(item.payload), /TST#|fixture[01]|joystickX|physicalButtons/);
       const facts = ({ reportId, startedUtc, endedUtc, ...data }) => data;
+      // The server fixture may have been recorded with an earlier plugin release.
       if (process.argv.includes("--update")) reports.push({ ...expected[slot], ...facts(item.payload) });
-      else assert.deepEqual(facts(item.payload), facts(expected[slot]));
+      else assert.deepEqual(facts(item.payload), { ...facts(expected[slot]), pluginVersion: packaged.version });
       await manager.stopPlugin(manifest.id);
       assert.equal((await status()).ready, false);
     }

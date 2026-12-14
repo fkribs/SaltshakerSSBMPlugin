@@ -12,12 +12,12 @@ function fixture(local = "a", profiles, supportsMetric = () => true) {
   const collector = createStatsCollector({ stats: { begin: initial => ({
     active: true, supportsMetric, abort() {}, complete: facts => { result = { ...initial, ...facts }; }
   }) } }, local, "", profiles);
-  function frame(n, stocks, percent, other = 0, hit = false) {
+  function frame(n, stocks, percent, other = 0, hit = false, post = {}) {
     return collector.frame({ frame: n, players: [
       { post: { frame: n, playerIndex: 0, stocksRemaining: 4, percent: other, lastHitBy: 255,
         actionStateId: hit ? 44 : 14, lastAttackLanded: 2 } },
       { post: { frame: n, playerIndex: 1, stocksRemaining: stocks, percent, lastHitBy: hit ? 0 : 255,
-        actionStateId: hit ? 75 : 14 } }
+        actionStateId: hit ? 75 : 14, ...post } }
     ] });
   }
   return { collector, settings, frame, result: () => result };
@@ -51,6 +51,35 @@ test("both slots report the same game, sums survive stock resets, ambiguous deat
     assert.equal(game.players[1].metrics.self_destructs, undefined);
     assert.deepEqual(game.pairs[0].metrics, { damage_dealt: 173.91, kos: 2, openings: 2, successful_conversions: 0,
       neutral_wins: 2, neutral_exchanges: 2, counter_hits: 0, counter_exchanges: 0, trades: 0, beneficial_trades: 0 });
+  }
+});
+
+test("Slippi's unhit value and the previous KO's death frames do not hide a zero-percent SD", () => {
+  const f = fixture("b");
+  f.collector.start(f.settings);
+  const clean = { lastHitBy: 6 };
+  for (let n = -123; n <= 0; n++) f.frame(n, 4, 0, 0, false, n === -123 ? { lastHitBy: 0 } : clean);
+  f.frame(1, 4, 75, 0, true);
+  for (let n = 2; n < 10; n++)
+    f.frame(n, 3, 75, 0, false, { lastHitBy: 0, actionStateId: 1 });
+  for (let n = 10; n <= 70; n++) f.frame(n, 3, 0, 0, false, clean);
+  f.frame(71, 2, 0, 0, false, { ...clean, actionStateId: 0 });
+  f.collector.end({ gameEndMethod: 1 }, 71);
+  const game = f.result();
+  assert.deepEqual(game.events.map(e => e.kind), ["ko", "neutral_win", "sd"]);
+  assert.equal(game.players[1].metrics.self_destructs, 1);
+  assert.equal(game.events.at(-1).details.start_ms, 817);
+});
+
+test("a hit at zero, damage healed to zero, or missing hit evidence keeps the SD count unknown", () => {
+  for (const sample of [{ lastHitBy: 0 }, { lastHitBy: null }, { lastHitBy: 6, percent: 2 }]) {
+    const f = fixture("b");
+    f.collector.start(f.settings);
+    for (let n = -123; n <= 2; n++) f.frame(n, 4, 0, 0, false, n === 1 ? sample : { lastHitBy: 6 });
+    f.frame(3, 3, 0, 0, false, { lastHitBy: 6, actionStateId: 0 });
+    f.collector.end({ gameEndMethod: 1 }, 3);
+    assert.equal(f.result().events[0].kind, "unknown");
+    assert.equal(f.result().players[1].metrics.self_destructs, undefined);
   }
 });
 
