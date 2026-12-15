@@ -148,6 +148,7 @@ test("only an explicit player LRAS counts as an early restart with all stocks in
       assert.deepEqual(game.players[0].metrics, { rage_quits: 1 - quit, opponent_quits: quit, signature_coverage: 0 });
       assert.deepEqual(game.players[1].metrics, { rage_quits: quit, opponent_quits: 1 - quit });
       assert.deepEqual(game.analysis.signature_v1, []);
+      assert.deepEqual(game.analysis.l_cancels_v1, []);
       assert.deepEqual(game.events, []);
       assert.deepEqual(game.pairs, []);
     }
@@ -462,7 +463,7 @@ test("disabled and ineligible games skip lookups, failures and stale replies nev
 function sampleGame(missingInput) {
   const f = fixture();
   f.collector.start(f.settings);
-  const animations = [20, 18, 20, 24, 236, 43, 14, 14, 14, 14, 14, 14, 14, 236, 43, 252, 233, 235, 65, 14, 66];
+  const animations = [20, 18, 20, 24, 236, 43, 14, 14, 14, 14, 14, 14, 14, 236, 43, 252, 233, 235, 65, 70, 66, 71];
   for (let n = -123; n <= 3561; n++) {
     const players = [0, 1].map(playerIndex => ({
       pre: missingInput && n === 10 ? undefined : { frame: n, physicalButtons: n >= 0 ? 3 : 0,
@@ -470,7 +471,7 @@ function sampleGame(missingInput) {
         physicalLTrigger: n === 5 ? 1 : 0, physicalRTrigger: 0 },
       post: { frame: n, playerIndex, stocksRemaining: 4, percent: playerIndex, lastHitBy: 255,
         actionStateId: playerIndex ? 14 : animations[n] ?? 14, actionStateCounter: 0,
-        lCancelStatus: n === 18 ? 1 : n === 20 ? 2 : 0 }
+        lCancelStatus: n === 19 ? 1 : n === 21 ? 2 : 0 }
     }));
     f.collector.frame({ frame: n, players });
   }
@@ -485,12 +486,52 @@ test("one playable minute counts button edges, analog regions, L-cancels and mov
     [5, 2, 1, 1, 1, 3600]);
   assert.deepEqual([m.wavedashes, m.wavelands, m.dash_dances, m.ledge_grabs, m.spot_dodges, m.rolls], [1, 1, 1, 1, 1, 1]);
   assert.deepEqual([m.l_cancels, m.l_cancel_attempts], [1, 2]);
+  assert.equal(m.l_cancel_misses, 1);
+  assert.deepEqual(game.analysis.l_cancels_v1, [[13,1,0], [14,1,1], [15,0,0], [16,0,0], [17,0,0]]);
   assert.equal(game.players[1].metrics.l_cancel_attempts, 0);
   assert.doesNotMatch(JSON.stringify(game), /physicalButtons|joystickX|cStickY|physicalLTrigger/);
   const gap = sampleGame(true);
   assert.equal(gap.partial, false);
   assert.equal(gap.players[0].metrics.inputs, undefined);
   assert.equal(gap.players[0].metrics.wavedashes, 1);
+});
+
+test("L-cancels measure only the reporter's landing transitions and preserve unknown coverage", () => {
+  function play(steps, supported = true) {
+    const f = fixture("b", null, key => supported || key !== "l_cancel_misses");
+    f.collector.start(f.settings);
+    for (let n = -123; n <= 3561; ++n) {
+      const [id, status] = steps[n] ?? [14, 0];
+      const post = { frame: n, stocksRemaining: 4, lastHitBy: 6, actionStateCounter: n + 123 };
+      const frame = { frame: n, players: [
+        { post: { ...post, playerIndex: 0, percent: 1, actionStateId: n === 0 ? 65 : n === 1 ? 70 : 14,
+            lCancelStatus: n === 1 ? 2 : 0 } },
+        { post: { ...post, playerIndex: 1, percent: 0, actionStateId: id, lCancelStatus: status } }
+      ] };
+      f.collector.frame(frame);
+      if (status === 2) f.collector.frame(frame);
+    }
+    f.collector.end({ gameEndMethod: 1 }, 3561);
+    return f.result();
+  }
+  const steps = [[65,0],[70,2],[70,2],[66,0],[71,1],[67,0],[72,2],[68,0],[73,2],[69,0],[74,1],
+    [67,0],[72,1],[68,0],[88,2],[65,0],[42,0]];
+  const game = play(steps);
+  assert.deepEqual(game.analysis.l_cancels_v1, [[13,1,1],[14,1,0],[15,2,1],[16,1,1],[17,1,0]]);
+  assert.equal(game.players[1].metrics.l_cancel_misses, 3);
+  assert.equal(game.players[0].metrics.l_cancel_misses, undefined);
+  const empty = play([[65,0],[42,0]]);
+  assert.equal(empty.players[1].metrics.l_cancel_misses, 0);
+  assert.equal(empty.analysis.l_cancels_v1.length, 5);
+  for (const missing of [[[65,0],[70,null]], [[66,0],[72,2]]]) {
+    const incomplete = play(missing);
+    assert.deepEqual(incomplete.analysis.l_cancels_v1, []);
+    assert.equal(incomplete.players[1].metrics.l_cancel_misses, undefined);
+  }
+  const old = play(steps, false);
+  assert.equal(old.analysis.l_cancels_v1, undefined);
+  assert.equal(old.players[1].metrics.l_cancel_misses, undefined);
+  assert.equal(old.players[1].metrics.l_cancel_attempts, 6);
 });
 
 test("a long match keeps openings, taunt totals and every stock within the delivery budget", () => {

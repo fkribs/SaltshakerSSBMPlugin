@@ -152,8 +152,9 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       .every(key => draft.supportsMetric?.(key));
     const taunts = draft.supportsMetric?.("taunts") === true;
     const context = draft.supportsMetric?.("slippi_mode") && draft.supportsMetric("costume");
+    const byAerial = extended && context && draft.supportsMetric("l_cancel_misses");
     game = {
-      draft, extended, stageId, next: Frames.FIRST, previous: null, partial: false,
+      draft, extended, byAerial, stageId, next: Frames.FIRST, previous: null, partial: false,
       mode: context ? { slippi_mode: slippiMode(info.matchId) } : {},
       localSlot: local.playerIndex,
       signatures: context && draft.supportsMetric("signature_coverage") ? createSignatures(settings, local.playerIndex) : null,
@@ -161,7 +162,7 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
         createMoveAnalysis(local.playerIndex, players.find(p => p !== local).playerIndex) : null,
       taunts, tauntLog: taunts && tauntMetrics.every(k => draft.supportsMetric(k))
         ? { events: [], best: new Map(), total: 0 } : null,
-      conversions: new ConversionComputer(), analysis: createAnalysis(settings, extended),
+      conversions: new ConversionComputer(), analysis: createAnalysis(settings, extended, byAerial ? local.playerIndex : null),
       deaths: [], stocks: new Map(),
       players: players.map(p => ({
         ...playerReference(p, local.playerIndex, draft.supportsPlayerHandles),
@@ -257,7 +258,7 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
   function end(evidence, last) {
     if (!game?.draft.active || !evidence || !Number.isInteger(last) || last < 1 ||
         game.previous?.frame !== last || game.next !== last + 1) return abort();
-    const { players, draft, deaths, stageId, extended } = game;
+    const { players, draft, deaths, stageId, extended, byAerial } = game;
     let { partial } = game;
     const quit = evidence.gameEndMethod === GameEndMethod.NO_CONTEST;
     const quitSlot = evidence.lrasInitiatorIndex;
@@ -273,7 +274,7 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
         const signatures = game.signatures?.finish([], [], quitSlot, last);
         game = null;
         draft.complete({ durationMs: elapsed(last), mode: "singles",
-          ...(signatures && { analysis: { signature_v1: signatures.rows } }),
+          ...(signatures && { analysis: { signature_v1: signatures.rows, ...(byAerial && { l_cancels_v1: [] }) } }),
           ...(mode.slippi_mode != null && { metrics: mode }),
           dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
           finish: { method: evidence.gameEndMethod, finalFrame: last, quitSlot },
@@ -364,7 +365,9 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       const signatures = game.signatures.finish(conversions, events, quit ? quitSlot : null, last, players,
         evidence.gameEndMethod === GameEndMethod.TIME);
       analysis.signature_v1 = signatures.rows;
-      players.find(p => p.slot === game.localSlot).metrics.signature_coverage = signatures.coverage;
+      const local = players.find(p => p.slot === game.localSlot);
+      local.metrics.signature_coverage = signatures.coverage;
+      if (byAerial) analysis.l_cancels_v1 = game.analysis.cancelRows(local.metrics);
     }
     game = null;
     draft.complete({ durationMs: elapsed(last), mode: "singles", ...(analysis && { analysis }),

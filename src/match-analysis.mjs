@@ -5,10 +5,12 @@ const sample = (pre, frame) => pre?.frame === frame && Number.isInteger(pre.phys
 
 // Keep source counts so a season's rates can be computed from all opportunities,
 // even if some recordings lack controller samples or have no L-cancel attempts.
-export function createAnalysis(settings, extended) {
+export function createAnalysis(settings, extended, cancelSlot) {
   let actions = extended ? new ActionsComputer() : null;
   let inputs = extended ? new InputComputer() : null;
   const missingCancels = new Set();
+  // Local player's [Slippi move ID, opportunities, misses], neutral through down air.
+  const landings = Array.from({ length: 5 }, (_, i) => [13 + i, 0, 0]);
   actions?.setup(settings);
   inputs?.setup(settings);
 
@@ -19,6 +21,17 @@ export function createAnalysis(settings, extended) {
       if (!Number.isFinite(post.actionStateCounter)) actions = null;
       if (post.actionStateId >= State.AERIAL_ATTACK_START && post.actionStateId <= State.AERIAL_ATTACK_END &&
           ![0, 1, 2].includes(post.lCancelStatus)) missingCancels.add(playerIndex);
+      if (playerIndex === cancelSlot && (post.lCancelStatus === 1 || post.lCancelStatus === 2)) {
+        // The status can also appear on a frame where a hit interrupts the
+        // aerial. Count only entry into its matching landing animation.
+        const aerial = post.actionStateId - 5;
+        if (aerial >= State.AERIAL_NAIR && aerial <= State.AERIAL_DAIR &&
+            previous[input.frame - 1]?.players[playerIndex]?.post?.actionStateId === aerial) {
+          const row = landings[aerial - State.AERIAL_NAIR];
+          row[1]++;
+          if (post.lCancelStatus === 2) row[2]++;
+        }
+      }
     }
     actions?.processFrame(input);
     if (inputs && input.frame >= Frames.FIRST_PLAYABLE) inputs.processFrame(input, previous);
@@ -63,5 +76,14 @@ export function createAnalysis(settings, extended) {
       return { from: slot, to: opponent.slot, metrics: pair };
     });
   }
-  return { frame, summarize };
+  function cancelRows(metrics) {
+    const attempts = landings.reduce((sum, row) => sum + row[1], 0);
+    const misses = landings.reduce((sum, row) => sum + row[2], 0);
+    // Never attribute incomplete data to an aerial or change Slippi's totals.
+    if (cancelSlot == null || attempts !== metrics.l_cancel_attempts ||
+        attempts - misses !== metrics.l_cancels) return [];
+    metrics.l_cancel_misses = misses;
+    return landings;
+  }
+  return { frame, summarize, cancelRows };
 }

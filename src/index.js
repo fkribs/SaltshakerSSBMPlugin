@@ -122,7 +122,7 @@ const SSBMPlugin = {
         stopStats = api.host.dolphin.watchFrames(createStatsCollector(api, uid, connectCode, profiles));
         const identity = replayIdentity(user);
         if (identity.uid || identity.connectCode) api.stats.registerImporter?.({
-          extension: "slp", identity, supportsPlayerHandles: true, replayRevision: 5,
+          extension: "slp", identity, supportsPlayerHandles: true, replayRevision: 6,
           enrichment: replayRatings(api),
           excludeFolderNames: ["Spectate"], excludePaths: [spectateFolder],
           async verifyIdentity() {
