@@ -2,6 +2,8 @@
 // The sandbox has no Node require, file reader or second Dolphin connection.
 import { ConversionComputer, Frames, GameMode, GameEndMethod, isDead } from "@slippi/slippi-js";
 import { createAnalysis } from "./match-analysis.mjs";
+import { createMoveAnalysis } from "./move-analysis.mjs";
+import { lastPlaced } from "./rank-overlay.js";
 
 export const code = value => typeof value === "string" ? value.normalize("NFKC").trim().toUpperCase() : "";
 export const playerIdentity = p => p.userId ? "uid:" + p.userId : "code:" + code(p.connectCode);
@@ -25,6 +27,67 @@ export function replayIdentity(user) {
 }
 const hundredths = value => Math.round(value * 100) / 100;
 const elapsed = frame => Math.max(0, Math.round((frame - Frames.FIRST_PLAYABLE) * 1000 / 60));
+// The bundled Slippi JS predates tauntCount. Use the same new-action rule
+// for AppealL and AppealR, including a restart with no intervening idle frame.
+function startsTaunt(post, previous) {
+  if (post.actionStateId !== 0x108 && post.actionStateId !== 0x109) return false;
+  return post.actionStateId !== previous?.actionStateId ||
+    (Number.isFinite(post.actionStateCounter) && Number.isFinite(previous.actionStateCounter) &&
+      post.actionStateCounter < previous.actionStateCounter);
+}
+const usableRating = n => Number.isFinite(n) && n <= 10000 && hundredths(n) > 0;
+const ahead = (a, b) => a.stocks !== b.stocks ? a.stocks > b.stocks :
+  Math.trunc(a.percent) < Math.trunc(b.percent);
+
+const tauntMetrics = ["taunts_ahead", "taunts_tied", "taunts_behind", "taunt_swing_stocks", "taunt_swing_ms", "omitted_taunts"];
+
+function taunt(game, player, input) {
+  player.metrics.taunts++;
+  if (!game.tauntLog) return;
+  const actor = player.slot, target = game.players.find(p => p.slot !== actor).slot;
+  // Both snapshots must come from this same finalized frame. The other
+  // player's final state may still be one frame behind in the update loop.
+  const score = slot => {
+    const { stocksRemaining, percent } = input.players[slot].post;
+    return { stocks: stocksRemaining, percent: Math.trunc(percent) };
+  };
+  const me = score(actor), them = score(target);
+  const position = ahead(me, them) ? "ahead" : ahead(them, me) ? "behind" : "tied";
+  const event = { atMs: elapsed(input.frame), kind: "taunt", actor, target, details: {
+    actor_stocks: me.stocks, actor_percent: me.percent, target_stocks: them.stocks, target_percent: them.percent
+  } };
+  const log = game.tauntLog;
+  log.total++;
+  if (log.events.length < 256) log.events.push(event);
+  const m = player.metrics;
+  if (m.taunts === 1) Object.assign(m, { taunts_ahead: 0, taunts_tied: 0, taunts_behind: 0 });
+  m["taunts_" + position]++;
+  if (position === "tied") return;
+  const key = actor + ":" + position;
+  const gap = Math.abs(me.stocks - them.stocks);
+  if (!log.best.has(key) || gap > log.best.get(key).gap) log.best.set(key, { gap, event });
+}
+
+// Keep the biggest reversal for each player even in a game with more
+// animations than timeline slots. All split counts cover the full game.
+function appendTaunts(log, players, events) {
+  if (!log?.total) return 0;
+  const selected = new Set();
+  for (const player of players) {
+    const position = player.outcome === "win" ? "behind" : "ahead";
+    const moment = log.best.get(player.slot + ":" + position);
+    if (!moment) continue;
+    player.metrics.taunt_swing_stocks = moment.gap;
+    player.metrics.taunt_swing_ms = moment.event.atMs;
+    selected.add(moment.event);
+  }
+  for (const event of log.events) {
+    if (events.length + selected.size >= 256) break;
+    selected.add(event);
+  }
+  events.push(...selected);
+  return log.total - selected.size;
+}
 // Slippi uses 6 for no attacker in real matches. Keep accepting 0xff for compatibility.
 // Missing or unrecognized values aren't evidence of an untouched stock.
 const unassisted = post => post.percent === 0 && (post.lastHitBy === 6 || post.lastHitBy === 255);
@@ -77,8 +140,14 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
     // format until the active portal advertises the expanded definitions.
     const extended = ["rating_ordinal", "openings", "input_frames", "omitted_openings"]
       .every(key => draft.supportsMetric?.(key));
+    const taunts = draft.supportsMetric?.("taunts") === true;
     game = {
       draft, extended, stageId, next: Frames.FIRST, previous: null, partial: false,
+      localSlot: local.playerIndex,
+      moves: draft.supportsMetric?.("move_starts") ?
+        createMoveAnalysis(local.playerIndex, players.find(p => p !== local).playerIndex) : null,
+      taunts, tauntLog: taunts && tauntMetrics.every(k => draft.supportsMetric(k))
+        ? { events: [], best: new Map(), total: 0 } : null,
       conversions: new ConversionComputer(), analysis: createAnalysis(settings, extended),
       deaths: [], stocks: new Map(),
       players: players.map(p => ({
@@ -90,15 +159,23 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
     if (extended && profiles) {
       for (const [i, player] of players.entries()) {
         const metrics = game.players[i].metrics;
-        // Snapshot only a placed current-season profile. Never wait at game end,
-        // carry an old season forward, or attach a late result to the next game.
+        // Never put MMR or an earlier season into the placed rating series.
         profiles.lookup(player, info).then(user => {
           if (game?.draft !== draft || !draft.active) return;
           const current = user?.rankedNetplayProfile;
           const rating = current?.ratingOrdinal;
-          if (Number.isInteger(current?.ratingUpdateCount) && current.ratingUpdateCount >= 5 &&
-              Number.isFinite(rating) && rating > 0 && rating <= 10000 && hundredths(rating) > 0)
+          if (Number.isInteger(current?.ratingUpdateCount) && current.ratingUpdateCount >= 5 && usableRating(rating))
             metrics.rating_ordinal = hundredths(rating);
+          if (draft.supportsMetric("ranked_mmr") && usableRating(current?.mmr))
+            metrics.ranked_mmr = hundredths(current.mmr);
+          if (draft.supportsMetric("previous_rating") && draft.supportsMetric("previous_season_start")) {
+            const previous = lastPlaced(user);
+            const start = Date.parse(previous?.season?.startedAt);
+            if (usableRating(previous?.ratingOrdinal) && start > 0 && start < Date.now()) {
+              metrics.previous_rating = hundredths(previous.ratingOrdinal);
+              metrics.previous_season_start = Math.floor(start / 1000);
+            }
+          }
         });
       }
     }
@@ -131,12 +208,16 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       catch { game.partial = true; }
       try { if (game.extended) game.analysis?.frame(input, previous); }
       catch { game.analysis = null; }
+      if (number >= Frames.FIRST_PLAYABLE) game.moves?.frame(input, game.previous);
     }
-    game.previous = input;
     for (const player of game.players) {
       const { slot } = player;
       const { post } = input.players[slot];
       const { percent, stocksRemaining, actionStateId } = post;
+      if (game.taunts && number >= Frames.FIRST_PLAYABLE) {
+        player.metrics.taunts ??= 0;
+        if (startsTaunt(post, game.previous?.players[slot]?.post)) taunt(game, player, input);
+      }
       const prior = player.final;
       const stock = game.stocks.get(slot);
       if (prior && prior.stocks > stocksRemaining) {
@@ -152,6 +233,7 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       }
       player.final = { stocks: stocksRemaining, percent };
     }
+    game.previous = input;
     return true;
   }
 
@@ -160,28 +242,34 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
         game.previous?.frame !== last || game.next !== last + 1) return abort();
     const { players, draft, deaths, stageId, extended } = game;
     let { partial } = game;
-    if (evidence.gameEndMethod === GameEndMethod.NO_CONTEST) {
+    const quit = evidence.gameEndMethod === GameEndMethod.NO_CONTEST;
+    const quitSlot = evidence.lrasInitiatorIndex;
+    if (quit) {
       // Only a recorded L+R+A+Start with an actual participant identifies a quitter.
       // A disconnect, missing ending or unfinished game cannot decide the outcome.
-      const quitSlot = evidence.lrasInitiatorIndex;
       if (partial || !players.some(p => p.slot === quitSlot) ||
           !draft.supportsMetric?.("rage_quits") || !draft.supportsMetric("opponent_quits")) return abort();
-      game = null;
-      draft.complete({ durationMs: elapsed(last), mode: "singles",
-        dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
-        finish: { method: evidence.gameEndMethod, finalFrame: last, quitSlot },
-        players: players.map(({ slot, identity, handle, dimensions }) => ({
-          slot, identity, ...(handle && { handle }), dimensions, outcome: "no_contest", final: {},
-          metrics: { rage_quits: Number(slot === quitSlot), opponent_quits: Number(slot !== quitSlot) }
-        })), pairs: [], events: [], partial: false });
-      return;
+      const supported = draft.supportsMetric("quits_ahead");
+      if (!supported || (elapsed(last) < 30000 && players.every(p => p.final.stocks === 4))) {
+        game = null;
+        draft.complete({ durationMs: elapsed(last), mode: "singles",
+          dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
+          finish: { method: evidence.gameEndMethod, finalFrame: last, quitSlot },
+          players: players.map(({ slot, identity, handle, dimensions }) => ({
+            slot, identity, ...(handle && { handle }), dimensions, outcome: "no_contest", final: {},
+            metrics: { rage_quits: Number(slot === quitSlot), opponent_quits: Number(slot !== quitSlot) }
+          })), pairs: [], events: [], partial: false });
+        return;
+      }
     }
-    const won = winner(players, evidence);
+    const won = quit ? players.find(p => p.slot !== quitSlot) : winner(players, evidence);
     if (!won) return abort();
-    const events = [];
+    const events = [], metrics = {};
     let pairs = [];
     for (const p of players) {
       p.outcome = p === won ? "win" : "loss";
+      if (quit) Object.assign(p.metrics, { rage_quits: Number(p !== won), opponent_quits: Number(p === won),
+        quits_ahead: Number(p !== won && ahead(p.final, won.final)) });
       p.metrics.stocks_lost = 4 - p.final.stocks;
       if (deaths.filter(d => d.slot === p.slot).length !== p.metrics.stocks_lost) partial = true;
     }
@@ -222,21 +310,33 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
         events.push({ atMs: elapsed(c.endFrame ?? last), kind: kinds[c.openingType] ?? "opening",
           target: c.playerIndex, actor: c.lastHitBy, percent: hundredths(c.endPercent ?? c.currentPercent), details });
       }
-      events.sort((a, b) => a.atMs - b.atMs);
+      if (extended && conversions.length > 200) metrics.omitted_openings = conversions.length - 200;
+      const omitted = appendTaunts(game.tauntLog, players, events);
+      if (omitted) metrics.omitted_taunts = omitted;
+      events.sort((a, b) => a.atMs - b.atMs || (a.kind === "taunt" && b.kind === "taunt" ? a.actor - b.actor : 0));
       events.forEach((e, seq) => { e.seq = seq; });
     } else {
-      // A partial game carries only final stock evidence and independent profile snapshots.
+      // Stock and player evidence must be complete to assign a forfeit.
+      if (quit) return abort();
       for (const p of players) {
-        const { stocks_lost, rating_ordinal } = p.metrics;
-        p.metrics = { stocks_lost };
-        if (rating_ordinal != null) p.metrics.rating_ordinal = rating_ordinal;
+        p.metrics = Object.fromEntries(Object.entries(p.metrics).filter(([key]) =>
+          ["stocks_lost", "rating_ordinal", "ranked_mmr", "previous_rating", "previous_season_start"].includes(key)));
       }
     }
+    let analysis;
+    if (!partial && game.moves) {
+      // {} records that we checked an older replay lacking contact fields.
+      // An empty measured game instead reports move_starts=0 and moves_v1=[].
+      const rows = game.moves.finish();
+      analysis = rows ? { moves_v1: rows } : {};
+      if (rows) players.find(p => p.slot === game.localSlot).metrics.move_starts =
+        rows.reduce((sum, row) => sum + row[2], 0);
+    }
     game = null;
-    draft.complete({ durationMs: elapsed(last), mode: "singles",
+    draft.complete({ durationMs: elapsed(last), mode: "singles", ...(analysis && { analysis }),
       dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
-      finish: { method: evidence.gameEndMethod, finalFrame: last }, players, pairs, events, partial,
-      ...(extended && conversions?.length > 200 && !partial ? { metrics: { omitted_openings: conversions.length - 200 } } : {}) });
+      finish: { method: evidence.gameEndMethod, finalFrame: last, ...(quit && { quitSlot }) }, players, pairs, events, partial,
+      ...(Object.keys(metrics).length && { metrics }) });
   }
   return { start, frame, end, abort };
 }

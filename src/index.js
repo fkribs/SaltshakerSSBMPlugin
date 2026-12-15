@@ -5,9 +5,9 @@ const dpadBindings = [
 ];
 
 const SSBMPlugin = {
-  async readReplay(bytes, identity, metrics, preview) {
+  async readReplay(bytes, identity, metrics, preview, supportsPlayerHandles = false) {
     const { readReplay } = await import("./replay.mjs");
-    return readReplay(bytes, identity, metrics, preview);
+    return readReplay(bytes, identity, metrics, preview, supportsPlayerHandles);
   },
 
   async onInit(api) {
@@ -122,7 +122,7 @@ const SSBMPlugin = {
         stopStats = api.host.dolphin.watchFrames(createStatsCollector(api, uid, connectCode, profiles));
         const identity = replayIdentity(user);
         if (identity.uid || identity.connectCode) api.stats.registerImporter?.({
-          extension: "slp", identity, supportsPlayerHandles: true,
+          extension: "slp", identity, supportsPlayerHandles: true, replayRevision: 2,
           enrichment: replayRatings(api),
           excludeFolderNames: ["Spectate"], excludePaths: [spectateFolder],
           async verifyIdentity() {

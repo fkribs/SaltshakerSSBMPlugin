@@ -1,6 +1,6 @@
 {
   "id": "slippi-ssbm",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "stats": { "schemaVersion": 1 },
   "entry": "dist/index.js",
   "permissions": [

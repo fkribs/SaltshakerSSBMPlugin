@@ -4,7 +4,7 @@ const stocks = require("./character-icons.json");
 const endpoint = "https://internal.slippi.gg/graphql";
 const query = `query Rank($cc: String!) {
   getUser(connectCode: $cc) {
-    rankedNetplayProfile { ...Badge }
+    rankedNetplayProfile { ...Badge mmr }
     rankedNetplayProfileHistory { ...Badge season { startedAt } }
   }
 }
@@ -28,15 +28,19 @@ function rank(profile) {
   return tiers[Math.floor(index / 3)] + " " + (index % 3 + 1);
 }
 
+function lastPlaced(user) {
+  return (user?.rankedNetplayProfileHistory || []).filter(p =>
+    p?.ratingUpdateCount >= 5 && Number.isFinite(p.ratingOrdinal) && Number.isFinite(Date.parse(p.season?.startedAt)))
+    .sort((a, b) => Date.parse(b.season.startedAt) - Date.parse(a.season.startedAt))[0];
+}
+
 function playerIcons(user, slot) {
   let selected = user.rankedNetplayProfile;
   let label = rank(selected);
   if (label === "Unranked" || label === "Pending") {
-    const history = [...(user.rankedNetplayProfileHistory || [])].filter(p =>
-      p?.ratingUpdateCount >= 5 && Number.isFinite(p.ratingOrdinal));
-    history.sort((a, b) => Date.parse(b.season.startedAt) - Date.parse(a.season.startedAt));
-    if (history.length) {
-      selected = history[0];
+    const previous = lastPlaced(user);
+    if (previous) {
+      selected = previous;
       label = rank(selected);
     }
   }
@@ -133,4 +137,4 @@ function createRankOverlay(api, enabled, profiles = createProfileLookup(api)) {
     },
   };
 }
-module.exports = { createProfileLookup, createRankOverlay, playerIcons, rank, endpoint };
+module.exports = { createProfileLookup, createRankOverlay, playerIcons, rank, endpoint, lastPlaced };

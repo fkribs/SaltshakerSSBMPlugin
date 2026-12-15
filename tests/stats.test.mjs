@@ -130,12 +130,12 @@ test("spectators, unsupported settings, LRAS, unresolved and fractional ties sta
   }
 });
 
-test("only an explicit player LRAS gives complementary private quit counts and no winner", () => {
+test("only an explicit player LRAS counts as an early restart with all stocks intact", () => {
   for (const quit of [0, 1, -1, 2, undefined]) {
     for (const supports of [true, false]) {
       const f = fixture("a", null, () => supports);
       f.collector.start(f.settings);
-      for (let n = -123; n <= 20; n++) f.frame(n, 3, 50);
+      for (let n = -123; n <= 20; n++) f.frame(n, 4, 50);
       f.collector.end({ gameEndMethod: 7, lrasInitiatorIndex: quit }, 20);
       if (!supports || ![0, 1].includes(quit)) {
         assert.equal(f.result(), null);
@@ -152,6 +152,127 @@ test("only an explicit player LRAS gives complementary private quit counts and n
   }
 });
 
+test("manual exits use the first stock or 30 seconds and preserve stats even if the leader forfeits", () => {
+  function play(last, stocks, damage, other, quit, supported = true) {
+    const f = fixture("a", null, k => supported || !["quits_ahead", "taunts"].includes(k));
+    f.collector.start(f.settings);
+    for (let n = -123; n <= last; n++)
+      f.frame(n, n >= 1 ? stocks : 4, damage, other, false,
+        { actionStateId: n === 2 || n === 3 ? 264 : n === 5 ? 265 : 14 });
+    f.collector.end({ gameEndMethod: 7, lrasInitiatorIndex: quit }, last);
+    return f.result();
+  }
+  assert.equal(play(1760, 4, 30, 10, 0).players[0].outcome, "no_contest");
+  const tied = play(1761, 4, 30.5, 30.8, 1);
+  assert.equal(tied.players[1].metrics.quits_ahead, 0);
+  assert.equal(tied.players[1].outcome, "loss");
+  assert.equal(play(1761, 4, 30, 29, 0).players[0].metrics.quits_ahead, 1);
+  const ahead = play(15, 3, 0, 120, 0);
+  assert.deepEqual(ahead.players.map(p => p.outcome), ["loss", "win"]);
+  assert.equal(ahead.players[0].metrics.quits_ahead, 1);
+  assert.equal(ahead.players[1].metrics.opponent_quits, 1);
+  assert.equal(ahead.players[1].metrics.taunts, 2);
+  assert.equal(ahead.players[0].metrics.taunts, 0);
+  assert.equal(ahead.pairs.length, 2);
+  assert.equal(ahead.events.filter(e => e.kind !== "taunt").length, 1);
+  assert.equal(ahead.players[1].metrics.taunts_behind, 2);
+  assert.equal(ahead.players[1].metrics.taunt_swing_stocks, 1);
+  assert.equal(ahead.players[1].metrics.taunt_swing_ms, 683);
+  assert.equal(play(15, 3, 0, 120, 1).players[1].metrics.quits_ahead, 0);
+  assert.equal(play(15, 3, 0, 120, 1, false).players[1].outcome, "no_contest");
+});
+
+test("a repeated taunt without an idle frame counts on reset, never per held frame", () => {
+  const f = fixture();
+  f.collector.start(f.settings);
+  for (let n = -123; n < 1; n++) f.frame(n, 4, 0);
+  for (let n = 1; n <= 120; n++) {
+    const post = { actionStateId: 264, actionStateCounter: (n - 1) % 60 };
+    f.frame(n, 4, 15, 0, false, post);
+    f.frame(n, 4, 15, 0, false, { ...post, actionStateCounter: 0 });
+  }
+  f.collector.end({ gameEndMethod: 1 }, 120);
+  assert.equal(f.result().players[1].metrics.taunts, 2);
+});
+
+test("simultaneous taunts use both players' current frame and preserve opposite three-stock reversals", () => {
+  const f = fixture();
+  f.collector.start(f.settings);
+  for (let n = -123; n <= 10; n++) {
+    const stocks = [Math.min(4, 10 - n), Math.max(1, Math.min(4, 6 - n))];
+    const damage = n === 0 ? [15.2, 15.9] : n === 2 ? [15.9, 14.1] : [125, 0];
+    f.collector.frame({ frame: n, players: [0, 1].map(i => ({ post: {
+      playerIndex: i, frame: n, percent: damage[i], stocksRemaining: stocks[i], lastHitBy: 6,
+      actionStateId: [0, 2, 5].includes(n) ? 264 + i : 14
+    } })) });
+  }
+  f.collector.end({ gameEndMethod: 2 }, 10);
+  const r = f.result(), [a, b] = r.players;
+  assert.equal(a.outcome, "loss");
+  assert.equal(b.outcome, "win");
+  for (const p of [a, b]) {
+    assert.deepEqual([p.metrics.taunts_ahead, p.metrics.taunts_tied, p.metrics.taunts_behind], [1, 1, 1]);
+    assert.equal(p.metrics.taunt_swing_stocks, 3);
+    assert.equal(p.metrics.taunt_swing_ms, 733);
+  }
+  const taunts = r.events.filter(e => e.kind === "taunt");
+  assert.equal(taunts.length, 6);
+  assert.deepEqual(taunts[4].details, { actor_stocks: 4, actor_percent: 125, target_stocks: 1, target_percent: 0 });
+  assert.deepEqual(taunts[5].details, { actor_stocks: 1, actor_percent: 0, target_stocks: 4, target_percent: 125 });
+  assert.deepEqual(taunts.map(e => e.actor), [0, 1, 0, 1, 0, 1]);
+  assert.ok(r.events.every((e, i) => e.seq === i && (!i || r.events[i - 1].atMs <= e.atMs)));
+});
+
+test("timing is optional on older hosts, and overflow keeps stock events, counts and the late reversal", () => {
+  for (const supported of [true, false]) {
+    const f = fixture("a", null, k => supported || k !== "omitted_taunts");
+    f.collector.start(f.settings);
+    for (let n = -123; n <= 1800; ++n)
+      f.frame(n, n < 1799 ? 4 : 3, 0, 10, false, {actionStateId: n >= 0 && n % 2 === 0 ? 265 : 14});
+    f.collector.end({ gameEndMethod: 7, lrasInitiatorIndex: 0 }, 1800);
+    const r = f.result(), m = r.players[1].metrics;
+    assert.equal(m.taunts, 901);
+    assert.equal(r.events.filter(e => e.kind === "sd").length, 1);
+    if (supported) {
+      assert.equal(m.taunts_ahead, 900);
+      assert.equal(m.taunts_behind, 1);
+      assert.equal(r.events.length, 256);
+      assert.equal(r.metrics.omitted_taunts, 646);
+      assert.equal(r.events.at(-1).atMs, 30650);
+      assert.equal(m.taunt_swing_ms, 30650);
+      assert.ok(Buffer.byteLength(JSON.stringify(r)) < 60000);
+    } else {
+      assert.equal(r.events.length, 1);
+      assert.equal(m.taunts_ahead, undefined);
+    }
+  }
+});
+
+test("move reporting is negotiated, local only and bounded even alongside a full taunt log", () => {
+  for (const supported of [true, false]) {
+    const f = fixture("b", undefined, key => supported || key !== "move_starts");
+    const ids = [44, 45, 46, 47, 50, 51, 56, 57, 58, 63, 64, 65, 66, 67, 68, 69];
+    f.collector.start(f.settings);
+    for (let n = -123; n <= 1800; ++n) {
+      const post = { frame: n, stocksRemaining: 4, percent: 10, lastHitBy: 6, lastAttackLanded: 0,
+        internalCharacterId: 1, shieldSize: 60, hitlagRemaining: 0, actionStateCounter: n + 123 };
+      f.collector.frame({ frame: n, players: [
+        { post: { ...post, playerIndex: 0, actionStateId: n >= 0 && n % 2 === 0 ? 265 : 14 } },
+        { post: { ...post, playerIndex: 1, percent: n < 0 ? 10 : 9 + Math.floor(n / 16) % 3,
+          actionStateId: n < 0 || n >= 48 ? 14 : ids[n % 16] } }
+      ] });
+    }
+    f.collector.end({ gameEndMethod: 7, lrasInitiatorIndex: 0 }, 1800);
+    const r = f.result();
+    assert.equal(r.partial, false);
+    assert.equal(r.events.length, 256);
+    assert.equal(r.players[0].metrics.move_starts, undefined);
+    assert.equal(r.players[1].metrics.move_starts, supported ? 48 : undefined);
+    assert.equal(r.analysis?.moves_v1.length, supported ? 48 : undefined);
+    assert.ok(Buffer.byteLength(JSON.stringify(r)) < 62000);
+  }
+});
+
 test("a gap retains a decisive timeout without inventing counters", () => {
   const f = fixture();
   f.collector.start(f.settings);
@@ -159,6 +280,7 @@ test("a gap retains a decisive timeout without inventing counters", () => {
   f.collector.end({ gameEndMethod: 1 }, 28761);
   assert.equal(f.result().players[0].outcome, "win");
   assert.equal(f.result().partial, true);
+  assert.equal(f.result().analysis, undefined);
   assert.deepEqual(f.result().pairs, []);
   assert.deepEqual(f.result().players[0].metrics, { stocks_lost: 0 });
 });
@@ -221,6 +343,27 @@ test("one start lookup per player is shared with the overlay, with no previous-s
   assert.equal(f.result().players[0].metrics.rating_ordinal, 1502.35);
 });
 
+test("ranked MMR and the last placed season are separate even with zero current ranked sets", async () => {
+  const profiles = createProfileLookup({ log() {}, host: { postJson: async (_, { query }) => {
+    assert.match(query, /rankedNetplayProfile\s*\{[^}]*\bmmr\b/);
+    return { data: { getUser: { rankedNetplayProfile: { ratingUpdateCount: 0, ratingOrdinal: 1100, mmr: 1532.127 },
+      rankedNetplayProfileHistory: [{ ratingUpdateCount: 3, ratingOrdinal: 1544, season: { startedAt: "2025-10-01" } },
+        { ratingUpdateCount: 12, ratingOrdinal: 1600, season: { startedAt: "2025-04-01" } }] } } };
+  } } });
+  const f = fixture("a", profiles);
+  f.collector.start(f.settings);
+  await new Promise(resolve => setImmediate(resolve));
+  f.frame(100, 3, 0);
+  f.collector.end({ gameEndMethod: 1 }, 100);
+  for (const p of f.result().players) {
+    assert.equal(p.metrics.ranked_mmr, 1532.13);
+    assert.equal(p.metrics.previous_rating, 1600);
+    assert.equal(p.metrics.previous_season_start, Date.parse("2025-04-01") / 1000);
+    assert.equal(p.metrics.rating_ordinal, undefined);
+    assert.equal(p.metrics.taunts, undefined);
+  }
+});
+
 test("disabled and ineligible games skip lookups, failures and stale replies never contaminate the next game", async () => {
   const requests = [];
   const profiles = createProfileLookup({ log() {}, host: { postJson: () =>
@@ -280,11 +423,12 @@ test("one playable minute counts button edges, analog regions, L-cancels and mov
   assert.equal(gap.players[0].metrics.wavedashes, 1);
 });
 
-test("a long match keeps full totals and every stock within the delivery budget", () => {
+test("a long match keeps openings, taunt totals and every stock within the delivery budget", () => {
   const f = fixture();
   f.collector.start(f.settings);
   for (let n = -123; n <= 25000; n++)
-    f.frame(n, 4, Math.max(0, Math.ceil(n / 100)), 0, n > 0 && n % 100 === 1);
+    f.frame(n, 4, Math.max(0, Math.ceil(n / 100)), 0, n > 0 && n % 100 === 1,
+      n % 100 === 50 ? { actionStateId: 264 } : {});
   f.frame(25001, 4, 260, 0, true);
   f.frame(25002, 3, 0);
   f.collector.end({ gameEndMethod: 1 }, 25002);
@@ -292,7 +436,10 @@ test("a long match keeps full totals and every stock within the delivery budget"
   assert.equal(game.pairs[0].metrics.openings, 251);
   assert.equal(game.pairs[0].metrics.damage_dealt, 260);
   assert.equal(game.metrics.omitted_openings, 51);
-  assert.equal(game.events.length, 201);
+  assert.equal(game.players[1].metrics.taunts_behind, 250);
+  assert.equal(game.metrics.omitted_taunts, 195);
+  assert.equal(game.events.length, 256);
+  assert.equal(game.events.filter(e => e.kind === "taunt").length, 55);
   assert.equal(game.events.at(-1).kind, "ko");
   assert.ok(game.events.every((e, i) => e.seq === i && (!i || game.events[i - 1].atMs <= e.atMs)));
   assert.ok(Buffer.byteLength(JSON.stringify(game)) < 60000);
