@@ -1,8 +1,10 @@
 // Named ESM imports let the plugin bundle just the Slippi analysis it needs.
 // The sandbox has no Node require, file reader or second Dolphin connection.
-import { ConversionComputer, Frames, GameMode, GameEndMethod, isDead } from "@slippi/slippi-js";
+import { characters, ConversionComputer, Frames, GameMode, GameEndMethod, isDead } from "@slippi/slippi-js";
 import { createAnalysis } from "./match-analysis.mjs";
 import { createMoveAnalysis } from "./move-analysis.mjs";
+import { createSignatures } from "./signatures.mjs";
+import { rollbackMetrics } from "./rollbacks.mjs";
 import { lastPlaced } from "./rank-overlay.js";
 
 export const code = value => typeof value === "string" ? value.normalize("NFKC").trim().toUpperCase() : "";
@@ -27,6 +29,14 @@ export function replayIdentity(user) {
 }
 const hundredths = value => Math.round(value * 100) / 100;
 const elapsed = frame => Math.max(0, Math.round((frame - Frames.FIRST_PLAYABLE) * 1000 / 60));
+// Slippi's online session ID carries the queue. A ranked profile can be
+// present in any queue. Preserve unknown IDs without guessing from ratings.
+function slippiMode(id) {
+  if (id.startsWith("mode.ranked-")) return 1;
+  if (id.startsWith("mode.unranked-")) return 2;
+  if (id.startsWith("mode.direct-")) return 3;
+  return 0;
+}
 // The bundled Slippi JS predates tauntCount. Use the same new-action rule
 // for AppealL and AppealR, including a restart with no intervening idle frame.
 function startsTaunt(post, previous) {
@@ -141,9 +151,12 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
     const extended = ["rating_ordinal", "openings", "input_frames", "omitted_openings"]
       .every(key => draft.supportsMetric?.(key));
     const taunts = draft.supportsMetric?.("taunts") === true;
+    const context = draft.supportsMetric?.("slippi_mode") && draft.supportsMetric("costume");
     game = {
       draft, extended, stageId, next: Frames.FIRST, previous: null, partial: false,
+      mode: context ? { slippi_mode: slippiMode(info.matchId) } : {},
       localSlot: local.playerIndex,
+      signatures: context && draft.supportsMetric("signature_coverage") ? createSignatures(settings, local.playerIndex) : null,
       moves: draft.supportsMetric?.("move_starts") ?
         createMoveAnalysis(local.playerIndex, players.find(p => p !== local).playerIndex) : null,
       taunts, tauntLog: taunts && tauntMetrics.every(k => draft.supportsMetric(k))
@@ -152,7 +165,10 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       deaths: [], stocks: new Map(),
       players: players.map(p => ({
         ...playerReference(p, local.playerIndex, draft.supportsPlayerHandles),
-        dimensions: { character: p.characterId }, metrics: {}
+        dimensions: { character: p.characterId },
+        metrics: context && Number.isInteger(p.characterColor) && p.characterColor >= 0 &&
+          p.characterColor < characters.getCharacterInfo(p.characterId).colors.length
+          ? { costume: p.characterColor } : {}
       }))
     };
     game.conversions.setup(settings);
@@ -209,6 +225,7 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       try { if (game.extended) game.analysis?.frame(input, previous); }
       catch { game.analysis = null; }
       if (number >= Frames.FIRST_PLAYABLE) game.moves?.frame(input, game.previous);
+      if (number >= Frames.FIRST_PLAYABLE) game.signatures?.frame(input, game.previous);
     }
     for (const player of game.players) {
       const { slot } = player;
@@ -251,20 +268,27 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
           !draft.supportsMetric?.("rage_quits") || !draft.supportsMetric("opponent_quits")) return abort();
       const supported = draft.supportsMetric("quits_ahead");
       if (!supported || (elapsed(last) < 30000 && players.every(p => p.final.stocks === 4))) {
+        const mode = game.mode;
+        const local = game.localSlot;
+        const signatures = game.signatures?.finish([], [], quitSlot, last);
         game = null;
         draft.complete({ durationMs: elapsed(last), mode: "singles",
+          ...(signatures && { analysis: { signature_v1: signatures.rows } }),
+          ...(mode.slippi_mode != null && { metrics: mode }),
           dimensions: { stage: stageId, startingStocks: 4, timerSeconds: 480 },
           finish: { method: evidence.gameEndMethod, finalFrame: last, quitSlot },
-          players: players.map(({ slot, identity, handle, dimensions }) => ({
+          players: players.map(({ slot, identity, handle, dimensions, metrics }) => ({
             slot, identity, ...(handle && { handle }), dimensions, outcome: "no_contest", final: {},
-            metrics: { rage_quits: Number(slot === quitSlot), opponent_quits: Number(slot !== quitSlot) }
+            metrics: { ...(metrics.costume != null && { costume: metrics.costume }),
+              ...(signatures && slot === local && { signature_coverage: signatures.coverage }),
+              rage_quits: Number(slot === quitSlot), opponent_quits: Number(slot !== quitSlot) }
           })), pairs: [], events: [], partial: false });
         return;
       }
     }
     const won = quit ? players.find(p => p.slot !== quitSlot) : winner(players, evidence);
     if (!won) return abort();
-    const events = [], metrics = {};
+    const events = [], metrics = game.mode;
     let pairs = [];
     for (const p of players) {
       p.outcome = p === won ? "win" : "loss";
@@ -320,10 +344,14 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       if (quit) return abort();
       for (const p of players) {
         p.metrics = Object.fromEntries(Object.entries(p.metrics).filter(([key]) =>
-          ["stocks_lost", "rating_ordinal", "ranked_mmr", "previous_rating", "previous_season_start"].includes(key)));
+          ["stocks_lost", "costume", "rating_ordinal", "ranked_mmr", "previous_rating", "previous_season_start"].includes(key)));
       }
     }
     let analysis;
+    if (!partial && draft.supportsMetric?.("rollback_frames")) {
+      const local = players.find(p => p.slot === game.localSlot);
+      Object.assign(local.metrics, rollbackMetrics(evidence.rollbacks, last - Frames.FIRST_PLAYABLE + 1));
+    }
     if (!partial && game.moves) {
       // {} records that we checked an older replay lacking contact fields.
       // An empty measured game instead reports move_starts=0 and moves_v1=[].
@@ -331,6 +359,12 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
       analysis = rows ? { moves_v1: rows } : {};
       if (rows) players.find(p => p.slot === game.localSlot).metrics.move_starts =
         rows.reduce((sum, row) => sum + row[2], 0);
+    }
+    if (!partial && game.signatures && analysis) {
+      const signatures = game.signatures.finish(conversions, events, quit ? quitSlot : null, last, players,
+        evidence.gameEndMethod === GameEndMethod.TIME);
+      analysis.signature_v1 = signatures.rows;
+      players.find(p => p.slot === game.localSlot).metrics.signature_coverage = signatures.coverage;
     }
     game = null;
     draft.complete({ durationMs: elapsed(last), mode: "singles", ...(analysis && { analysis }),

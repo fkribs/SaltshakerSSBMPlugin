@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createStatsCollector, playerReference } from "../src/stats.mjs";
+import { rollbackMetrics } from "../src/rollbacks.mjs";
 import { createProfileLookup, createRankOverlay } from "../src/rank-overlay.js";
 
 function fixture(local = "a", profiles, supportsMetric = () => true, supportsPlayerHandles = false) {
@@ -144,12 +145,81 @@ test("only an explicit player LRAS counts as an early restart with all stocks in
       const game = f.result();
       assert.equal(game.finish.quitSlot, quit);
       assert.deepEqual(game.players.map(p => p.outcome), ["no_contest", "no_contest"]);
-      assert.deepEqual(game.players[quit].metrics, { rage_quits: 1, opponent_quits: 0 });
-      assert.deepEqual(game.players[1 - quit].metrics, { rage_quits: 0, opponent_quits: 1 });
+      assert.deepEqual(game.players[0].metrics, { rage_quits: 1 - quit, opponent_quits: quit, signature_coverage: 0 });
+      assert.deepEqual(game.players[1].metrics, { rage_quits: quit, opponent_quits: 1 - quit });
+      assert.deepEqual(game.analysis.signature_v1, []);
       assert.deepEqual(game.events, []);
       assert.deepEqual(game.pairs, []);
     }
   }
+});
+
+test("Slippi queues and player costumes survive live games and early restarts without changing game keys", () => {
+  for (const [id, mode] of [["mode.unranked-x", 2], ["mode.ranked-abc", 1], ["mode.direct-1", 3],
+    ["some-ranked-game", 0], ["mode.ranked2-match", 0]]) {
+    for (const restart of [false, true]) {
+      const f = fixture("b");
+      f.settings.matchInfo.matchId = id;
+      f.settings.players[0].characterColor = 0;
+      f.settings.players[1].characterColor = 2;
+      f.collector.start(f.settings);
+      for (let n = -123; n <= 50; n++) f.frame(n, 4, 10);
+      f.collector.end({ gameEndMethod: restart ? 7 : 1, lrasInitiatorIndex: 0 }, 50);
+      const r = f.result();
+      assert.equal(r.gameKey, id + ":2:0");
+      assert.equal(r.metrics.slippi_mode, mode);
+      assert.equal(r.mode, "singles");
+      assert.deepEqual(r.players.map(p => p.metrics.costume), [0, 2]);
+      assert.equal(r.players[0].outcome, restart ? "no_contest" : "win");
+    }
+  }
+  const f = fixture("a", null, k => k !== "slippi_mode");
+  f.settings.players[0].characterColor = 1;
+  f.collector.start(f.settings);
+  for (let n = -123; n <= 50; n++) f.frame(n, 4, 10);
+  f.collector.end({ gameEndMethod: 7, lrasInitiatorIndex: 1 }, 50);
+  assert.equal(f.result().metrics, undefined);
+  assert.equal(f.result().players[0].metrics.costume, undefined);
+});
+
+test("out-of-range costume indices do not invalidate an otherwise valid game", () => {
+  const f = fixture();
+  f.settings.players[0].characterColor = 4; // Fox has colors 0–3
+  f.settings.players[1].characterColor = 3;
+  f.collector.start(f.settings);
+  f.frame(28761, 3, 60);
+  f.collector.end({ gameEndMethod: 1 }, 28761);
+  assert.deepEqual(f.result().players.map(p => p.metrics.costume), [undefined, 3]);
+});
+
+test("rollback counts include an unfinished final burst and distinguish a clean game from missing data", () => {
+  assert.deepEqual(rollbackMetrics({ count: 12, lengths: [1, 4, 2] }, 120),
+    { rollback_frames: 12, rollback_bursts: 4, rollback_longest: 5, rollback_severe: 2 });
+  assert.deepEqual(rollbackMetrics({ count: 0, lengths: [] }, 120),
+    { rollback_frames: 0, rollback_bursts: 0, rollback_longest: 0, rollback_severe: 0 });
+  for (const sample of [undefined, {}, { count: -1, lengths: [] }, { count: 10, lengths: [11] },
+    { count: 20, lengths: [1.5] }, { count: 1, lengths: [0] }, { count: 120 * 64 + 1, lengths: [] }])
+    assert.equal(rollbackMetrics(sample, 120), undefined);
+});
+
+test("only the recording player reports rollbacks, including on forfeits but never restarts or partial games", () => {
+  function play(local, { support = true, stocks = 3, gap = false } = {}) {
+    const f = fixture(local, null, k => support || !k.startsWith("rollback_"));
+    f.collector.start(f.settings);
+    for (let n = gap ? 0 : -123; n <= 120; n++) f.frame(n, n >= 1 ? stocks : 4, 20);
+    f.collector.end({ gameEndMethod: gap ? 1 : 7, lrasInitiatorIndex: 0,
+      rollbacks: { count: 6, lengths: [2, 4] } }, 120);
+    return f.result();
+  }
+  for (const local of ["a", "b"]) {
+    const r = play(local);
+    assert.equal(r.players[r.localSlot].metrics.rollback_frames, 6);
+    assert.equal(r.players[r.localSlot].metrics.rollback_severe, 1);
+    assert.equal(r.players[1 - r.localSlot].metrics.rollback_frames, undefined);
+    assert.equal(JSON.stringify(r).includes("lengths"), false);
+  }
+  for (const options of [{ support: false }, { stocks: 4 }, { gap: true }])
+    assert.equal(play("a", options).players[0].metrics.rollback_frames, undefined);
 });
 
 test("manual exits use the first stock or 30 seconds and preserve stats even if the leader forfeits", () => {

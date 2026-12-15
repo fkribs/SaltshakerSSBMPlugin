@@ -1,6 +1,31 @@
 import { SlippiGame, Frames, GameEndMethod } from "@slippi/slippi-js";
 import { code, createStatsCollector, playerReference, replayIdentity } from "./stats.mjs";
 
+// slippi-js 6.7 skips state flags. Walk the raw block by its declared
+// message sizes only after duplicate preflight. Last write wins for rolled
+// back posts, just like the finalized player frames.
+export function readStateFlags(bytes, frames) {
+  if (bytes.length < 17 || bytes[15] !== 0x35 || bytes[16] < 4 || (bytes[16] - 1) % 3) return;
+  const end = 15 + bytes.readUInt32BE(11), first = 16 + bytes[16];
+  if (end > bytes.length || first >= end) return;
+  const sizes = new Uint32Array(256);
+  for (let i = 17; i < first; i += 3) sizes[bytes[i]] = 1 + bytes.readUInt16BE(i + 1);
+  if (sizes[0x38] <= 0x29) return;
+  for (let i = first; i < end;) {
+    const command = bytes[i], size = sizes[command];
+    if (!size || i + size > end) return;
+    if (command === 0x38 && !bytes[i + 6]) {
+      const frame = bytes.readInt32BE(i + 1);
+      const post = frames[frame]?.players?.[bytes[i + 5]]?.post;
+      if (post && post.actionStateId === bytes.readUInt16BE(i + 8)) {
+        post.stateFlags2 = bytes[i + 0x27];
+        post.stateFlags4 = bytes[i + 0x29];
+      }
+    }
+    i += size;
+  }
+}
+
 // Match the configured account, never an arbitrary player from the first file.
 // A missing or contradictory identifier cannot downgrade a UID check to a code check.
 export function ownsReplay(players, identity) {
@@ -45,9 +70,14 @@ export function readReplay(bytes, { uid, connectCode }, metrics, preview, suppor
     players: settings.players.map(p => playerReference(p, initial.localSlot, supportsPlayerHandles))
   };
   const frames = replay.getFrames();
+  if (metrics.includes("signature_coverage")) readStateFlags(bytes, frames);
+  // An explicit empty item list distinguishes a supported feed from older
+  // desktop bridges which forwarded player posts alone.
+  if (frames[Frames.FIRST_PLAYABLE]) frames[Frames.FIRST_PLAYABLE].items ??= [];
   const last = replay.getLatestFrame()?.frame;
   if (!Number.isInteger(last) || last < 1 || last > 36000) return null;
   for (let i = Frames.FIRST; i <= last; ++i) collector.frame(frames[i]);
-  collector.end(replay.getGameEnd(), last);
+  const { count, lengths } = replay.getRollbackFrames();
+  collector.end({ ...replay.getGameEnd(), rollbacks: { count, lengths } }, last);
   return result ?? null;
 }
