@@ -5,7 +5,7 @@ const { endpoint } = require("./rank-overlay");
 const query = `query ReplayRatings($uid: String, $cc: String) {
   getUser(fbUid: $uid, connectCode: $cc) {
     fbUid
-    rankedNetplayProfile { ...Estimate }
+    rankedNetplayProfile { ...Estimate mmr }
     rankedNetplayProfileHistory { ...Estimate }
   }
 }
@@ -13,32 +13,48 @@ fragment Estimate on NetplayProfile {
   ratingOrdinal ratingUpdateCount season { startedAt endedAt }
 }`;
 
+// rating_source is private replay metadata. Never export a fallback as a
+// measured game-start rating or claim that a missing season ended today.
 function estimate(user, startedUtc, observed) {
   const played = Date.parse(startedUtc);
-  if (!user || !Number.isFinite(played) || played > observed) return null;
-  function match(profile, final) {
-    const start = Date.parse(profile?.season?.startedAt);
-    const end = profile?.season?.endedAt;
-    const stop = end == null && !final ? Infinity : Date.parse(end);
-    if (!(start <= played && played < stop) || final !== (stop <= observed)) return null;
-    const value = Math.round(profile.ratingOrdinal * 100) / 100;
-    if (!Number.isInteger(profile.ratingUpdateCount) || profile.ratingUpdateCount < 5 ||
-        !Number.isFinite(profile.ratingOrdinal) || !(value > 0 && value <= 10000)) return null;
+  if (!user || !Number.isFinite(played) || !Number.isFinite(observed) || played > observed) return null;
+  const usable = n => Number.isFinite(n) && n > 0 && n <= 10000 && Math.round(n * 100) > 0;
+  const current = user.rankedNetplayProfile;
+  const history = Array.isArray(user.rankedNetplayProfileHistory) ? user.rankedNetplayProfileHistory : [];
+  const seasons = [];
+  for (const p of [...history, current]) {
+    const start = Date.parse(p?.season?.startedAt);
+    const end = p === current && p?.season?.endedAt == null ? Infinity : Date.parse(p?.season?.endedAt);
+    if (!(start > 0 && start <= observed && end > start)) continue;
+    const placed = Number.isInteger(p.ratingUpdateCount) && p.ratingUpdateCount >= 5 && usable(p.ratingOrdinal);
+    seasons.push({ start, end, rating: placed ? p.ratingOrdinal : null });
+  }
+  seasons.sort((a, b) => a.start - b.start);
+  const matches = seasons.filter(s => s.start <= played && played < s.end);
+  if (matches.length > 1) return null;
+  const season = matches[0];
+  function result(value, source) {
+    const final = source === 0 && season.end <= observed;
     return {
-      rating_estimate: value, rating_season_start: Math.floor(start / 1000),
-      rating_estimated_at: Math.floor((final ? stop : observed) / 1000), rating_final: Number(final)
+      rating_estimate: Math.round(value * 100) / 100,
+      rating_season_start: season ? Math.floor(season.start / 1000) : 0,
+      rating_estimated_at: Math.floor((final ? season.end : observed) / 1000),
+      rating_final: Number(final), rating_source: source
     };
   }
-  const history = user.rankedNetplayProfileHistory;
-  const matches = [match(user.rankedNetplayProfile, false),
-    ...(Array.isArray(history) ? history.map(p => match(p, true)) : [])].filter(Boolean);
-  // Don't guess across a missing season or conflicting date ranges.
-  return matches.length === 1 ? matches[0] : null;
+  if (season?.rating) return result(season.rating, 0);
+  const before = seasons.findLast(s => s.rating && s.end <= played)?.rating;
+  const after = seasons.find(s => s.rating && s.start > played)?.rating;
+  if (before && after) return result((before + after) / 2, 1);
+  const mmr = usable(current?.mmr) ? current.mmr : null;
+  if (before && mmr) return result((before + mmr) / 2, 2);
+  if (before || after) return result(before || after, 4);
+  return mmr ? result(mmr, 3) : null;
 }
 
 function replayRatings(api) {
   return {
-    metrics: ["rating_estimate", "rating_season_start", "rating_estimated_at", "rating_final"],
+    metrics: ["rating_estimate", "rating_season_start", "rating_estimated_at", "rating_final", "rating_source"],
     create(active) {
       // Sequential worker, one cache per folder session. Don't let an outage
       // or a rate limit turn a large folder into repeated five-second waits.
