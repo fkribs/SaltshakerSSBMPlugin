@@ -31,7 +31,7 @@ const hundredths = value => Math.round(value * 100) / 100;
 const elapsed = frame => Math.max(0, Math.round((frame - Frames.FIRST_PLAYABLE) * 1000 / 60));
 // Slippi's online session ID carries the queue. A ranked profile can be
 // present in any queue. Preserve unknown IDs without guessing from ratings.
-function slippiMode(id) {
+export function slippiMode(id) {
   if (id.startsWith("mode.ranked-")) return 1;
   if (id.startsWith("mode.unranked-")) return 2;
   if (id.startsWith("mode.direct-")) return 3;
@@ -125,6 +125,15 @@ function winner(players, end) {
   }
 }
 
+export function localPlayer(players, uid, connectCode) {
+  const locals = players.filter(p => uid && p.userId ? uid === p.userId :
+    code(connectCode) && code(connectCode) === code(p.connectCode));
+  if (locals.length !== 1) return false;
+  const local = locals[0];
+  if (connectCode && local.connectCode && code(local.connectCode) !== code(connectCode)) return false;
+  return local;
+}
+
 export function createStatsCollector(api, uid, connectCode, profiles) {
   let game;
   function abort() {
@@ -138,11 +147,8 @@ export function createStatsCollector(api, uid, connectCode, profiles) {
         !Number.isInteger(stageId) || players.length !== 2 || players.some(p => p.type !== 0 || p.startStocks !== 4 ||
           !Number.isInteger(p.characterId) || !p.userId && !code(p.connectCode)) ||
         !info?.matchId || !Number.isInteger(info.gameNumber) || !Number.isInteger(info.tiebreakerNumber)) return false;
-    const locals = players.filter(p => uid && p.userId ? uid === p.userId :
-      code(connectCode) && code(connectCode) === code(p.connectCode));
-    if (locals.length !== 1) return false;
-    const local = locals[0];
-    if (connectCode && local.connectCode && code(local.connectCode) !== code(connectCode)) return false;
+    const local = localPlayer(players, uid, connectCode);
+    if (!local) return false;
     const gameKey = [info.matchId, info.gameNumber, info.tiebreakerNumber].join(":");
     const draft = api.stats.begin({ schemaVersion: 1, gameKey, localSlot: local.playerIndex });
     if (!draft) return false;

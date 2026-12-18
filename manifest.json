@@ -1,11 +1,12 @@
 {
   "id": "slippi-ssbm",
-  "version": "1.15.0",
+  "version": "1.16.0",
   "stats": { "schemaVersion": 1 },
   "entry": "dist/index.js",
   "permissions": [
     "stats.report",
     "stats.import",
+    "overlay.draw",
     "dolphin.frames",
     "dolphin.inputs",
     "app.status:Slippi Dolphin:Dolphin:playback",

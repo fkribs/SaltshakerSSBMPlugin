@@ -2,7 +2,7 @@
 // hanging fighter moves during the catch animation, so using its X/Y as
 // the ledge would bias detection toward particular characters.
 // https://github.com/altf4/libmelee/blob/master/melee/stages.py
-const edges = new Map([[2, 63.35], [3, 87.75], [8, 56], [28, 77.27], [31, 68.4], [32, 85.57]]);
+export const edges = new Map([[2, 63.35], [3, 87.75], [8, 56], [28, 77.27], [31, 68.4], [32, 85.57]]);
 const cliff = id => id >= 252 && id <= 263;
 const position = p => Number.isFinite(p.positionX) && Number.isFinite(p.positionY) &&
   typeof p.isAirborne === "boolean" && Number.isFinite(p.facingDirection);

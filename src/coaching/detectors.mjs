@@ -1,0 +1,152 @@
+import { Frames } from "@slippi/slippi-js";
+
+// A topic owns one rolling window and one cooldown, even if its verdict flips.
+// Require the latest observation to agree, so adapting cancels a queued tip.
+const rule = (value, minimum, category, message, evidence, priority) =>
+  ({ value, minimum, category, message, evidence, priority });
+
+const directions = ["toward center", "outward"];
+const techs = [...directions, "in place"];
+const ledge = ["stand", "attack", "roll", "jump", "aerial"];
+function habit(topic, options, verb, opponent) {
+  return {
+    topic: (opponent ? "their" : "your") + topic, size: topic === "Ledge" ? 5 : 4,
+    rules: options.map(option => rule(option, opponent && topic === "Tech" ? 3 : 4, opponent ? "opponent" : "adaptation",
+      option === "aerial" ? (opponent ? "Expect a ledge aerial" : "You attack from ledge") :
+      (opponent ? "They " : "You ") + verb + " " + option + (topic === "Ledge" ? "s" : ""),
+      topic === "Ledge" ? (option === "aerial" ? "exits into aerials" : "ledge exits") : topic === "Roll" ? "rolls" : "ground techs", opponent ? 7 : 6))
+  };
+}
+
+const rises = { stand: "stand on get-up", roll: "roll on get-up", attack: "use get-up attacks" };
+
+export const detectors = [
+  { topic: "landing", size: 6, rules: [
+    rule(true, 6, "reinforcement", "Strong L-cancels", "L-cancels landed", 4),
+    rule(false, 4, "adaptation", "Check your L-cancels", "L-cancels missed", 8)
+  ] },
+  { topic: "landingHit", size: 6, rules: [
+    rule(true, 4, "warning", "They catch your landings", "landings hit or grabbed", 12)
+  ] },
+  { topic: "jumpHit", size: 4, rules: [
+    rule(true, 3, "warning", "They catch your jumps", "escape jumps hit", 12)
+  ] },
+  { topic: "shieldGrab", size: 4, rules: [
+    rule(true, 3, "warning", "Watch their shield grab", "blocked aerials grabbed", 13)
+  ] },
+  { topic: "floor", size: 5, rules: [
+    rule(false, 3, "adaptation", "Watch your tech timing", "ground techs missed", 8)
+  ] },
+  { topic: "grab", size: 5, rules: [
+    rule(true, 4, "reinforcement", "Your grabs connect", "grabs connected", 6),
+    rule(false, 4, "adaptation", "Your grabs are missing", "grabs failed to connect", 6)
+  ] },
+  { topic: "rollHit", size: 4, rules: [
+    rule(true, 3, "warning", "Watch your rolls", "rolls into hits or grabs", 10)
+  ] },
+  { topic: "rollOutside", size: 4, rules: [
+    rule(true, 3, "adaptation", "Offstage after rolling", "outward rolls", 9)
+  ] },
+  { topic: "center", size: 12, rules: [
+    rule(-1, 8, "opponent", "They hold center", "neutral samples", 7),
+    rule(1, 8, "reinforcement", "You hold center", "neutral samples", 5)
+  ] },
+  { topic: "dashAttack", size: 5, rules: [
+    rule("hit", 4, "reinforcement", "Dash attack connects", "clean hits", 6),
+    rule("caught", 3, "warning", "Dash attack interrupted", "hit or grabbed", 11)
+  ] },
+  ...["Nair", "Fair", "Bair", "Up air", "Down air"].map((move, i) => ({
+    topic: "air" + (65 + i), size: 5, rules: [
+      rule("hit", 4, "reinforcement", move + " is connecting", "clean hits", 6),
+      rule("caught", 3, "warning", move + " gets interrupted", "hit or grabbed", 11)
+    ]
+  })),
+  { topic: "spotHit", size: 4, rules: [
+    rule(true, 3, "warning", "Watch your spot dodges", "spot dodges hit on exit", 10)
+  ] },
+  ...[false, true].flatMap(other => [
+    habit("Tech", techs, "tech", other),
+    habit("Roll", directions, "roll", other),
+    habit("Ledge", ledge, "use ledge", other)
+  ]),
+  { topic: "getUp", size: 4, rules: ["stand", "roll", "attack"].map(option =>
+    rule(option, 4, "opponent", "They " + rises[option], "get-up options", 7)) }
+];
+
+function insight(detector, rule, count) {
+  return {
+    id: detector.topic + ":" + rule.value + ":" + count,
+    topic: detector.topic, category: rule.category, message: rule.message,
+    detail: count + " of " + detector.size + " " + rule.evidence,
+    priority: rule.priority, confidence: count / detector.size, sampleSize: detector.size
+  };
+}
+
+// Enumerate the finite vocabulary for the offline PNG generator.
+export function cards() {
+  const base = detectors.flatMap(d => d.rules.flatMap(r => Array.from({ length: d.size - r.minimum + 1 },
+    (_, i) => insight(d, r, r.minimum + i))));
+  return [recovery, ...base, ...base.filter(c => opponent(c.topic)).map(withRematch)];
+}
+
+const recovery = {
+  topic: "landing", id: "landing:recovered", category: "reinforcement",
+  message: "L-cancels back on track", detail: "Last 5 L-cancels landed",
+  priority: 9, confidence: 1, sampleSize: 5
+};
+const opponent = topic => topic.startsWith("their") || topic === "getUp";
+
+function withRematch(item) {
+  const counts = item.detail.split(" ").slice(0, 3).join(" ");
+  const label = { theirTech: "techs", theirRoll: "rolls", theirLedge: "exits", getUp: "get-ups" }[item.topic];
+  return { ...item, id: item.id + ":rematch", detail: counts + " " + label + " across 2 games" };
+}
+
+export function createDetectors(schedule, config, previous = new Map()) {
+  const histories = new Map(detectors.map(d => [d.topic, {
+    detector: d, samples: previous.get(d.topic) ?? []
+  }]));
+  let slump = -Infinity;
+  function observe(topic, value, now) {
+    const { detector, samples } = histories.get(topic);
+    const lifetime = topic === "center" ? 60 * 60 : opponent(topic) ? config.opponentHistory : config.history;
+    samples.push({ value, now });
+    while (samples.length > detector.size || samples[0].now <= now - lifetime) samples.shift();
+    let candidate;
+    if (samples.length === detector.size) {
+      const rule = detector.rules.find(r => r.value === value);
+      if (rule) {
+        const count = samples.filter(sample => sample.value === value).length;
+        if (count >= rule.minimum && (topic !== "theirTech" || samples.at(-2).value === value)) candidate = insight(detector, rule, count);
+      }
+    }
+    if (topic === "landing") {
+      if (candidate && !value) slump = now;
+      if (now - slump < lifetime && samples.length >= 5 && samples.slice(-5).every(s => s.value))
+        candidate = recovery;
+    }
+    if (candidate) {
+      const first = samples[samples.length - candidate.sampleSize];
+      if (first.carried) candidate = withRematch(candidate);
+      candidate = { ...candidate, createdAtFrame: now, carried: !!first.carried,
+        expiresAtFrame: Math.min(now + config.ttl, first.now + lifetime) };
+      if (topic === "yourRoll" && histories.get("rollHit").samples.filter(s => s.value && s.now >= first.now).length < 2) {
+        schedule.suppress(candidate, "fewer than two hits or grabs after rolls");
+        candidate = undefined;
+      }
+    }
+    schedule.update(topic, candidate, now);
+  }
+
+  // At least two fresh observations are needed in a rematch. Age carried
+  // samples using gameplay frames and never forward them a second time.
+  observe.snapshot = last => {
+    const saved = new Map();
+    for (const [topic, { detector, samples }] of histories) {
+      if (opponent(topic)) saved.set(topic, samples.filter(s => !s.carried)
+        .slice(2 - detector.size).map(s => ({ ...s, carried: true, now: s.now - last + Frames.FIRST_PLAYABLE - 1 })));
+    }
+    return saved;
+  };
+  return observe;
+}

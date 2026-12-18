@@ -1,5 +1,11 @@
 import { ActionsComputer, InputComputer, Frames, State, generateOverallStats } from "@slippi/slippi-js";
 
+export function landingAerial(post, prior) {
+  const aerial = post.actionStateId - 5;
+  return (post.lCancelStatus === 1 || post.lCancelStatus === 2) &&
+    aerial >= State.AERIAL_NAIR && aerial <= State.AERIAL_DAIR && prior?.actionStateId === aerial ? aerial : null;
+}
+
 const sample = (pre, frame) => pre?.frame === frame && Number.isInteger(pre.physicalButtons) &&
   [pre.joystickX, pre.joystickY, pre.cStickX, pre.cStickY, pre.physicalLTrigger, pre.physicalRTrigger].every(Number.isFinite);
 
@@ -24,9 +30,8 @@ export function createAnalysis(settings, extended, cancelSlot) {
       if (playerIndex === cancelSlot && (post.lCancelStatus === 1 || post.lCancelStatus === 2)) {
         // The status can also appear on a frame where a hit interrupts the
         // aerial. Count only entry into its matching landing animation.
-        const aerial = post.actionStateId - 5;
-        if (aerial >= State.AERIAL_NAIR && aerial <= State.AERIAL_DAIR &&
-            previous[input.frame - 1]?.players[playerIndex]?.post?.actionStateId === aerial) {
+        const aerial = landingAerial(post, previous[input.frame - 1]?.players[playerIndex]?.post);
+        if (aerial != null) {
           const row = landings[aerial - State.AERIAL_NAIR];
           row[1]++;
           if (post.lCancelStatus === 2) row[2]++;

@@ -17,12 +17,19 @@ const SSBMPlugin = {
     let currentRoomCode = null;
     let disposing = false;
     let previousButtons = 0;
+    let live, coachingEnabled = false;
     const profiles = createProfileLookup(api);
     const ranks = createRankOverlay(api, false, profiles);
     try {
       ranks.setEnabled((await api.settings?.get?.("rankOverlay", false)) === true);
     } catch (error) {
       api.log("[SSBMPlugin] Failed to read rankOverlay:", error.message);
+    }
+
+    try {
+      coachingEnabled = (await api.settings?.get?.("coachingOverlay", false)) === true;
+    } catch (error) {
+      api.log("[SSBMPlugin] Failed to read coachingOverlay:", error.message);
     }
 
     // Setting: Hang up on game end (default true)
@@ -64,6 +71,10 @@ const SSBMPlugin = {
     try {
       if (api.settings?.onChange) {
         disposeSetting = api.settings.onChange(({ key, value }) => {
+          if (key === "coachingOverlay") {
+            coachingEnabled = value === true;
+            live?.setEnabled(coachingEnabled);
+          }
           if (key === "rankOverlay") ranks.setEnabled(value === true);
           if (key === "hangupOnGameEnd") {
             hangupOnGameEnd = value === true;
@@ -119,8 +130,12 @@ const SSBMPlugin = {
     if (api.stats && api.host.dolphin.watchFrames) {
       try {
         const { createStatsCollector, replayIdentity } = await import("./stats.mjs");
-        stopStats = api.host.dolphin.watchFrames(createStatsCollector(api, uid, connectCode, profiles));
         const identity = replayIdentity(user);
+        const { liveFeed } = await import("./coaching/live.mjs");
+        live = liveFeed(api, createStatsCollector(api, uid, connectCode, profiles), identity);
+        live.setEnabled(coachingEnabled);
+        if (coachingEnabled) api.log("[SSBMPlugin] Coaching enabled for eligible games.");
+        stopStats = api.host.dolphin.watchFrames(live.handlers);
         if (identity.uid || identity.connectCode) api.stats.registerImporter?.({
           extension: "slp", identity, supportsPlayerHandles: true, replayRevision: 6,
           enrichment: replayRatings(api),
@@ -142,6 +157,8 @@ const SSBMPlugin = {
       await api.host.dolphin.subscribe({ events: dolphinEvents });
     } catch (error) {
       stopHealth();
+      stopStats?.();
+      disposeSetting?.();
       throw error;
     }
 
@@ -201,16 +218,18 @@ const SSBMPlugin = {
     };
 
     const onGameEnd = (_payload) => {
+      // The finalized frame feed ends before this event and owns rematch memory.
       ranks.game();
       previousButtons = 0;
       if (!hangupOnGameEnd) {
-        api.log("[SSBMPlugin] GameEnd received; hangupOnGameEnd=false, leaving call connected.");
+        api.log("[SSBMPlugin] GameEnd received. Skipping room disconnect because hangupOnGameEnd=false.");
         return;
       }
       emitDisconnectIfConnected("game-end");
     };
 
     const onDolphinDisconnected = () => {
+      live?.reset();
       ranks.game();
       previousButtons = 0;
       // Rage quit / Dolphin closed / Slippi stream severed.
@@ -218,6 +237,7 @@ const SSBMPlugin = {
     };
 
     const onDolphinError = (err) => {
+      live?.reset();
       ranks.game();
       api.log("[SSBMPlugin] dolphin error", err);
       emitDisconnectIfConnected("dolphin-error");
@@ -266,6 +286,7 @@ const SSBMPlugin = {
     // 5) Provide onDispose for the harness
     this.onDispose = async () => {
       stopHealth();
+      live?.setEnabled(false);
       await ranks.game();
       if (disposing) return;
       disposing = true;
