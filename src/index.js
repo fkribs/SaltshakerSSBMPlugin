@@ -136,8 +136,14 @@ const SSBMPlugin = {
     }
 
     // 2) Subscribe to Dolphin events (include Disconnected + Error)
-    const dolphinEvents = ["GameStart", "GameEnd", "Disconnected", "Error", "PlayerInput"];
-    await api.host.dolphin.subscribe({ events: dolphinEvents });
+    const dolphinEvents = ["Connected", "GameStart", "GameEnd", "Disconnected", "Error", "PlayerInput"];
+    const stopHealth = require("./spectator-health")(api);
+    try {
+      await api.host.dolphin.subscribe({ events: dolphinEvents });
+    } catch (error) {
+      stopHealth();
+      throw error;
+    }
 
     // 3) Subscribe to spectate folder
     try {
@@ -259,6 +265,7 @@ const SSBMPlugin = {
 
     // 5) Provide onDispose for the harness
     this.onDispose = async () => {
+      stopHealth();
       await ranks.game();
       if (disposing) return;
       disposing = true;
