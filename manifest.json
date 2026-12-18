@@ -1,6 +1,6 @@
 {
   "id": "slippi-ssbm",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "stats": { "schemaVersion": 1 },
   "entry": "dist/index.js",
   "permissions": [
@@ -10,6 +10,7 @@
     "dolphin.inputs",
     "app.status:Slippi Dolphin:Dolphin:playback",
     "network.listen.read:udp:51441",
+    "network.exclusion.read:udp:51441",
     "notifications.show",
     "resource:slippi:user.read",
     "bridge:file.read"
