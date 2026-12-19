@@ -1,3 +1,4 @@
+import { trackOpponent } from "./attacks.mjs";
 import { trackAttacks, trackPosition } from "./position.mjs";
 import { Frames, GameMode, GameEndMethod } from "@slippi/slippi-js";
 import { trackPressure } from "./sequences.mjs";
@@ -28,6 +29,8 @@ function valid(post, slot, now) {
 
 export function createCoach(identity, display, clear, config = defaults, report) {
   let game, memory;
+  // Use eligible gameplay time so replay sessions and live games agree.
+  const session = { elapsed: 0, lastCancel: -Infinity };
   function abort() {
     memory = null;
     if (game) {
@@ -57,10 +60,10 @@ export function createCoach(identity, display, clear, config = defaults, report)
       players.every(p => p.userId || p.connectCode) &&
       JSON.stringify([matchId, ...players.map(p => [playerIdentity(p), p.characterId])]);
     const carried = key && previous?.key === key && previous.next === number ? previous.samples : undefined;
-    const schedule = createScheduler(config, report);
+    const schedule = createScheduler(config, report, session);
     const observe = createDetectors(schedule, config, carried);
     game = { key, number, observe, position: trackPosition(edges.get(settings.stageId), observe),
-      attacks: trackAttacks(observe), pressure: trackPressure(observe), slots, edge: edges.get(settings.stageId), schedule, quiet: 0,
+      opponent: trackOpponent(observe), attacks: trackAttacks(observe, edges.get(settings.stageId)), pressure: trackPressure(observe), slots, edge: edges.get(settings.stageId), schedule, quiet: 0,
       mine: trackPlayer(true, observe), theirs: trackPlayer(false, observe) };
     return true;
   }
@@ -84,7 +87,9 @@ export function createCoach(identity, display, clear, config = defaults, report)
       game.last = now;
       return true;
     }
+    session.elapsed++;
     if (game.last != null) {
+      game.opponent(me, game.me, them, game.them, now);
       game.position(me, game.me, them, game.them, now);
       game.attacks(me, game.me, them, game.them, now);
       game.pressure(me, game.me, them, game.them, now);

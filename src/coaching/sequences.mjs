@@ -1,3 +1,4 @@
+import { punishingMove } from "./attacks.mjs";
 import { State } from "@slippi/slippi-js";
 
 const aerial = id => id >= State.AERIAL_NAIR && id <= State.AERIAL_DAIR;
@@ -55,6 +56,8 @@ export function trackPressure(observe) {
     const landingLag = id === 42 || id === 43 || (id >= 70 && id <= 74);
     if (landing != null && (contact || !landingLag || now - landing > 30)) {
       observe("landingHit", contact && now - landing <= 30, now);
+      if (contact && now - landing <= 30)
+        observe("landingPunish", hit && t.percent === v.percent ? punishingMove(t, v) : null, now);
       landing = null;
     }
     if (landingLag && id !== was && u.isAirborne && !p.isAirborne) landing = now;
@@ -66,6 +69,7 @@ export function trackPressure(observe) {
         ((guard(u) && now - lastPressure <= 30) || now - lastPressure <= 10)) jump = now;
     if (jump != null && (contact || now - jump >= 15 || !(id >= 24 && id <= 28))) {
       observe("jumpHit", hit, now);
+      if (hit) observe("jumpPunish", t.percent === v.percent ? punishingMove(t, v) : null, now);
       jump = null;
     }
 

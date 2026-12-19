@@ -1,7 +1,8 @@
+import { moves } from "./attacks.mjs";
 import { Frames } from "@slippi/slippi-js";
 
 // A topic owns one rolling window and one cooldown, even if its verdict flips.
-// Require the latest observation to agree, so adapting cancels a queued tip.
+// Keep strong trends through one exception while their window still qualifies.
 const rule = (value, minimum, category, message, evidence, priority) =>
   ({ value, minimum, category, message, evidence, priority });
 
@@ -11,6 +12,7 @@ const ledge = ["stand", "attack", "roll", "jump", "aerial"];
 function habit(topic, options, verb, opponent) {
   return {
     topic: (opponent ? "their" : "your") + topic, size: topic === "Ledge" ? 5 : 4,
+    persistent: opponent && topic !== "Roll",
     rules: options.map(option => rule(option, opponent && topic === "Tech" ? 3 : 4, opponent ? "opponent" : "adaptation",
       option === "aerial" ? (opponent ? "Expect a ledge aerial" : "You attack from ledge") :
       (opponent ? "They " : "You ") + verb + " " + option + (topic === "Ledge" ? "s" : ""),
@@ -20,10 +22,31 @@ function habit(topic, options, verb, opponent) {
 
 const rises = { stand: "stand on get-up", roll: "roll on get-up", attack: "use get-up attacks" };
 
+const contexts = [
+  ["rollPunish", "rolls", "punished rolls"],
+  ["landingPunish", "landings", "punished landings"],
+  ["jumpPunish", "jumps", "intercepted jumps"]
+];
+
 export const detectors = [
+  ...Array.from(moves, ([move, label]) => ({
+    topic: "threat" + move, size: 5, persistent: true, rules: [
+      rule(true, 4, "warning", "Watch their " + label, "connected", 11)
+    ]
+  })),
+  ...contexts.map(([topic, action, evidence]) => ({
+    topic, size: 3, lifetime: 150 * 60,
+    rules: Array.from(moves, ([move, label]) => rule(move, 3, "warning",
+      label[0].toUpperCase() + label.slice(1) + " catches your " + action, evidence, 15))
+  })),
+  ...[6, 13, 14, 15, 16, 17].map(move => ({
+    topic: "miss" + move, size: 4, rules: [
+      rule(true, 4, "adaptation", "Check " + moves.get(move) + " spacing", "nearby swings missed", 8)
+    ]
+  })),
   { topic: "landing", size: 6, rules: [
     rule(true, 6, "reinforcement", "Strong L-cancels", "L-cancels landed", 4),
-    rule(false, 4, "adaptation", "Check your L-cancels", "L-cancels missed", 8)
+    rule(false, 4, "adaptation", "Check your L-cancels", "L-cancels missed", 4)
   ] },
   { topic: "landingHit", size: 6, rules: [
     rule(true, 4, "warning", "They catch your landings", "landings hit or grabbed", 12)
@@ -47,11 +70,11 @@ export const detectors = [
   { topic: "rollOutside", size: 4, rules: [
     rule(true, 3, "adaptation", "Offstage after rolling", "outward rolls", 9)
   ] },
-  { topic: "center", size: 12, rules: [
+  { topic: "center", size: 12, persistent: true, lifetime: 60 * 60, rules: [
     rule(-1, 8, "opponent", "They hold center", "neutral samples", 7),
     rule(1, 8, "reinforcement", "You hold center", "neutral samples", 5)
   ] },
-  { topic: "dashAttack", size: 5, rules: [
+  { topic: "dashAttack", size: 4, rules: [
     rule("hit", 4, "reinforcement", "Dash attack connects", "clean hits", 6),
     rule("caught", 3, "warning", "Dash attack interrupted", "hit or grabbed", 11)
   ] },
@@ -92,7 +115,7 @@ export function cards() {
 const recovery = {
   topic: "landing", id: "landing:recovered", category: "reinforcement",
   message: "L-cancels back on track", detail: "Last 5 L-cancels landed",
-  priority: 9, confidence: 1, sampleSize: 5
+  priority: 5, confidence: 1, sampleSize: 5
 };
 const opponent = topic => topic.startsWith("their") || topic === "getUp";
 
@@ -108,16 +131,24 @@ export function createDetectors(schedule, config, previous = new Map()) {
   }]));
   let slump = -Infinity;
   function observe(topic, value, now) {
-    const { detector, samples } = histories.get(topic);
-    const lifetime = topic === "center" ? 60 * 60 : opponent(topic) ? config.opponentHistory : config.history;
+    const history = histories.get(topic);
+    const { detector, samples } = history;
+    const lifetime = detector.lifetime ?? (opponent(topic) ? config.opponentHistory : config.history);
     samples.push({ value, now });
     while (samples.length > detector.size || samples[0].now <= now - lifetime) samples.shift();
+    // Allow a single contrary sample only if the original threshold
+    // still holds. Recompute the evidence without extending its expiry.
+    const trend = history.trend;
+    const exception = trend && trend.rule.value !== value && now < trend.until;
+    const rule = exception ? trend.rule : detector.rules.find(r => r.value === value);
+    history.trend = undefined;
     let candidate;
-    if (samples.length === detector.size) {
-      const rule = detector.rules.find(r => r.value === value);
-      if (rule) {
-        const count = samples.filter(sample => sample.value === value).length;
-        if (count >= rule.minimum && (topic !== "theirTech" || samples.at(-2).value === value)) candidate = insight(detector, rule, count);
+    if (rule && samples.length === detector.size) {
+      const count = samples.filter(sample => sample.value === rule.value).length;
+      if (count >= rule.minimum && (topic !== "theirTech" || exception || samples.at(-2).value === value)) {
+        candidate = insight(detector, rule, count);
+        if (exception) candidate.expiresAtFrame = trend.until;
+        else if (detector.persistent) history.trend = { rule, until: now + config.ttl };
       }
     }
     if (topic === "landing") {
@@ -129,7 +160,7 @@ export function createDetectors(schedule, config, previous = new Map()) {
       const first = samples[samples.length - candidate.sampleSize];
       if (first.carried) candidate = withRematch(candidate);
       candidate = { ...candidate, createdAtFrame: now, carried: !!first.carried,
-        expiresAtFrame: Math.min(now + config.ttl, first.now + lifetime) };
+        expiresAtFrame: Math.min(candidate.expiresAtFrame ?? now + config.ttl, first.now + lifetime) };
       if (topic === "yourRoll" && histories.get("rollHit").samples.filter(s => s.value && s.now >= first.now).length < 2) {
         schedule.suppress(candidate, "fewer than two hits or grabs after rolls");
         candidate = undefined;

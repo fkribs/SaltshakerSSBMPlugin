@@ -49,6 +49,7 @@ test("each detector requires a full window, retracts on adaptation and ages out"
     assert.equal(tip.message, rule.message);
     assert.equal(tip.confidence, rule.minimum / size);
     observe(topic, null, size);
+    if (detector.persistent) observe(topic, null, size + 1);
     assert.equal(tip, undefined);
     observe(topic, rule.value, defaults.opponentHistory + size + 1);
     assert.equal(tip, undefined);
@@ -213,12 +214,12 @@ test("punishment requires contact on landing, jump interruption or a direct grab
     }
     return events;
   }
-  assert.deepEqual(sequence([[65, 14], [70, 14], [75, 44, 8]]), [["landingHit", true]]);
+  assert.deepEqual(sequence([[65, 14], [70, 14], [75, 44, 8]]), [["landingHit", true], ["landingPunish", null]]);
   assert.deepEqual(sequence([[65, 14], [70, 14], [14, 14], [75, 44, 8]]), [["landingHit", false]]);
-  assert.deepEqual(sequence([[181, 44, 0, 5], [179, 14], [24, 14], [25, 14], [75, 65, 7]]), [["jumpHit", true]]);
+  assert.deepEqual(sequence([[181, 44, 0, 5], [179, 14], [24, 14], [25, 14], [75, 65, 7]]), [["jumpHit", true], ["jumpPunish", null]]);
   assert.deepEqual(sequence([[24, 14], [25, 14], [75, 65, 7]]), []);
   assert.deepEqual(sequence([[65, 181, 0, 5], [70, 179], [70, 212], [223, 213]]),
-    [["landingHit", true], ["shieldGrab", true]]);
+    [["landingHit", true], ["landingPunish", null], ["shieldGrab", true]]);
   assert.deepEqual(sequence([[65, 181, 0, 5], [65, 14], [65, 212], [223, 213]]), [["shieldGrab", false]]);
 });
 
@@ -342,4 +343,114 @@ test("aerial and dash outcomes ignore trades and unrelated damage and count hits
   frame({ actionStateId: 75, percent: 18 });
   assert.deepEqual(events.map(e => e.slice(0, 2)), [["air66", "hit"], ["dashAttack", null],
     ["air65", null], ["air66", "caught"]]);
+});
+
+import { trackOpponent } from "../src/coaching/attacks.mjs";
+
+test("same attack counts once, including trades, and stale move IDs cannot earn hits", () => {
+  const { frame, events } = simulate(trackOpponent);
+  const bair = { actionStateId: 67, lastAttackLanded: 15 };
+  frame({ hitlagRemaining: 0 }, bair);
+  frame({ percent: 8, lastHitBy: 1, hitlagRemaining: 4 });
+  frame({ percent: 10, hitlagRemaining: 6 });
+  frame({ hitlagRemaining: 0 }, { actionStateId: 14 });
+  frame({}, { actionStateId: 56 });
+  frame({ percent: 15, hitlagRemaining: 3 }, { actionStateId: 14 });
+  frame({ hitlagRemaining: 0 }, bair);
+  frame({ percent: 20, hitlagRemaining: 4 }, { actionStateId: 75, lastHitBy: 0, percent: 8 });
+  assert.deepEqual(events.map(e => e.slice(0, 2)), [["threat15", true], ["threat8", false], ["threat15", true]]);
+});
+
+test("miss streaks exclude distant spacing, shield contact, trades and incomplete data", () => {
+  function attempt(distance, changes, target, length = 10) {
+    const { frame, events } = simulate(obs => trackAttacks(obs, 80));
+    frame({ actionStateId: 66, hitlagRemaining: 0, positionX: distance }, { shieldSize: 60 });
+    for (let i = 1; i < length; i++) frame(i === 5 ? changes : {}, i === 5 ? target : {});
+    frame({ actionStateId: 71 });
+    return events.find(e => e[0] === "miss14")?.[1];
+  }
+  assert.equal(attempt(20), true);
+  assert.equal(attempt(55), undefined);
+  assert.equal(attempt(20, {}, { shieldSize: 55, actionStateId: 181 }), false);
+  assert.equal(attempt(20, { hitlagRemaining: 7 }), false);
+  assert.equal(attempt(20, { hitlagRemaining: undefined }), false);
+  assert.equal(attempt(20, { percent: 5, lastHitBy: 1, lastAttackLanded: 14 },
+    { percent: 5, lastHitBy: 0 }), false);
+  assert.notEqual(attempt(20, {}, {}, 4), true);
+});
+
+test("a contrary sample preserves a strong pattern only once and cannot renew its lifetime", () => {
+  const s = createScheduler(defaults);
+  const observe = createDetectors(s, defaults);
+  for (let i = 0; i < 12; i++) observe("center", -1, i);
+  observe("center", 0, 50);
+  const tip = s.select(51, true, false);
+  assert.equal(tip.detail, "11 of 12 neutral samples");
+  assert.equal(tip.expiresAtFrame, 11 + defaults.ttl);
+  for (let i = 0; i < 12; i++) observe("center", 1, 3000 + i);
+  observe("center", -1, 3020);
+  observe("center", -1, 3021);
+  assert.equal(s.select(3022, true, false), undefined);
+  for (let i = 0; i < 5; i++) observe("threat15", true, 3100 + i);
+  observe("threat15", false, 3105);
+  assert.equal(s.select(3106, true, false).detail, "4 of 5 connected");
+});
+
+test("specific roll punishments outrank general warnings and stay silent through a busy finish", () => {
+  function scenario() {
+    const log = [];
+    const s = createScheduler(defaults, item => log.push(item));
+    const observe = createDetectors(s, defaults);
+    const step = trackPosition(80, observe);
+    let previous = snapshot(0);
+    for (let n = 1; n <= 9; n++) {
+      const next = snapshot(n, [14, 233, 75][n % 3], 67);
+      Object.assign(next.players[0].post, { lastHitBy: 1, percent: 10 * Math.floor((n + 1) / 3) });
+      next.players[1].post.lastAttackLanded = 15;
+      step(next.players[0].post, previous.players[0].post, next.players[1].post, previous.players[1].post, n);
+      previous = next;
+    }
+    for (let n = 0; n < 5; n++) observe("threat15", true, n + 10);
+    return { s, log };
+  }
+  const { s, log } = scenario();
+  assert.equal(s.select(20, true, false).id, "rollPunish:15:3");
+  assert.ok(log.some(item => item.reason === "lower priority"));
+  const busy = scenario();
+  assert.equal(busy.s.select(400, false, false), undefined);
+  busy.s.finish(420, "last stock lost");
+  assert.ok(busy.log.some(item => item.id === "rollPunish:15:3" && item.reason === "last stock lost"));
+});
+
+test("session cooldown follows played frames across games without suppressing situational tips", () => {
+  const session = { elapsed: 0, lastCancel: -Infinity };
+  const log = [];
+  function game() {
+    const scheduler = createScheduler(defaults, item => log.push(item), session);
+    const observe = createDetectors(scheduler, defaults);
+    for (let n = 0; n < 6; n++) observe("landing", false, n);
+    return { scheduler, observe };
+  }
+  assert.equal(game().scheduler.select(10, true, false).topic, "landing");
+  session.elapsed = defaults.cancelCooldown - 1;
+  const { scheduler, observe } = game();
+  assert.equal(log.at(-1).reason, "session L-cancel cooldown");
+  for (let n = 0; n < 5; n++) observe("threat8", true, n + 10);
+  assert.equal(scheduler.select(20, true, false).message, "Watch their up tilt");
+  session.elapsed++;
+  assert.equal(game().scheduler.select(10, true, false).topic, "landing");
+});
+
+test("landing and jump punishments require matching move evidence", () => {
+  const landing = simulate(trackPressure);
+  landing.frame({ actionStateId: 65, isAirborne: true }, { actionStateId: 56 });
+  landing.frame({ actionStateId: 70, isAirborne: false });
+  landing.frame({ actionStateId: 75, percent: 9, lastHitBy: 1 }, { lastAttackLanded: 8 });
+  assert.deepEqual(landing.events.at(-1).slice(0, 2), ["landingPunish", 8]);
+  const jump = simulate(trackPressure);
+  jump.frame({ actionStateId: 179, hitlagRemaining: 0 }, { positionX: 25 });
+  jump.frame({ actionStateId: 181, hitlagRemaining: 5 }, { actionStateId: 67 });
+  jump.frame({ actionStateId: 24 });
+  jump.frame({ actionStateId: 75, percent: 8, lastHitBy: 1 }, { lastAttackLanded: 15 });
+  assert.deepEqual(jump.events.at(-1).slice(0, 2), ["jumpPunish", 15]);
 });

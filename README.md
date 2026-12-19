@@ -37,3 +37,11 @@ After changing card copy or counts, regenerate the stored PNGs with `pwsh -File 
 `src/coaching/position.mjs` uses normalized horizontal position on supported stages. Its open-play filter excludes recent contact, hitstun, invulnerability, recovery and several committed states. A player has the inside position when closer to center by more than 10% of the stage half-width. Every 60 eligible frames form one sample. A player receives credit for that sample with at least 36 inside frames. The center card requires 8 of 12 samples within one minute. This measures spacing and cannot establish who is winning.
 
 A roll warning counts the first hit or normal grab through 12 frames after exit, stopping at the next roll. Direction alone requires at least two unfavorable outcomes in four matching rolls. The separate positional observation checks for the player beyond the stage edge 30 frames after an outward roll, excluding contact, another roll and likely edgeguards. It makes no claim about intent. Clean hits and interruptions of aerials and dash attacks use the first outcome during the attack or on the transition out. Trades are ambiguous.
+
+## Attack feedback
+
+The coach checks standard tilts, smashes, aerials and dash attacks. Opponent warnings require four of five starts dealing damage with a matching move ID and victim hitlag. Multi-hit moves count once. Trades can count as connections. For a more specific warning, the last three punishments of a roll, landing or pressure jump within 150 seconds must all match the same move. The denominator here is punished instances only. The normal quiet-play and respawn gates still apply.
+
+Four nearby non-contact attempts can prompt a spacing check on an aerial or dash attack. Both players must be over the stage and within 30 units after startup begins. Distant swings are ignored. Shield contact, ambiguous hitlag, interruptions and hits break the miss streak. A missed attack does not imply a wasted move.
+
+Center, opponent tech, ledge and attack trends can survive one exception if the updated count still qualifies. The exception never extends the original expiry. L-cancel reminders have lower priority and share a five-minute cooldown across eligible gameplay in a single coaching session. A same-game recovery can still follow a warning. Pass multiple replays together to test session behavior.

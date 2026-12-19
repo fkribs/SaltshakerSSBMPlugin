@@ -1,11 +1,11 @@
 const second = 60;
 export const defaults = Object.freeze({
   history: 90 * second, opponentHistory: 180 * second, ttl: 18 * second, duration: 5 * second,
-  interval: 15 * second, cooldown: 45 * second, maxMessages: 6,
+  cancelCooldown: 300 * second, interval: 15 * second, cooldown: 45 * second, maxMessages: 6,
   waitForBreak: 4 * second, quietFrames: 16
 });
 
-export function createScheduler(config, report = () => {}) {
+export function createScheduler(config, report = () => {}, session) {
   const pending = new Map(), shown = new Map(), messages = new Set();
   let last = -Infinity, total = 0;
   const log = (item, status, reason, frame) => report({
@@ -23,6 +23,9 @@ export function createScheduler(config, report = () => {}) {
       pending.delete(topic);
     }
     if (!candidate) return;
+    if (topic === "landing" && session && session.elapsed - session.lastCancel < config.cancelCooldown &&
+        !(candidate.id === "landing:recovered" && shown.has(topic)))
+      return suppress(candidate, "session L-cancel cooldown");
     if (messages.has(candidate.message)) return suppress(candidate, "already shown");
     if (total >= config.maxMessages) return suppress(candidate, "game limit");
     pending.set(topic, { ...candidate, since: same ? old.since : now });
@@ -59,6 +62,7 @@ export function createScheduler(config, report = () => {}) {
     last = now;
     total++;
     messages.add(best.message);
+    if (session && best.topic === "landing") session.lastCancel = session.elapsed;
     if (best.topic === "landing" && best.category === "reinforcement") messages.add("Strong L-cancels");
     shown.set(best.topic, now);
     pending.delete(best.topic);

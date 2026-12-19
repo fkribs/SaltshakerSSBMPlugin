@@ -1,3 +1,5 @@
+import { closeAttempt, punishingMove } from "./attacks.mjs";
+
 // Positive = local player closer to the stage midpoint. A dead band
 // avoids calling small spacing differences "control".
 const distance = p => Math.abs(p.positionX);
@@ -68,6 +70,7 @@ export function trackPosition(edge, observe) {
       if (lost || won) current.contact = true;
       if (current.end != null && !current.resolved && (current.contact || start || age >= 12)) {
         observe("rollHit", !!lost && !won, now);
+        if (lost && !won) observe("rollPunish", lost === "hit" ? punishingMove(t, v) : null, now);
         observe("yourRoll", current.direction, now);
         current.resolved = true;
       }
@@ -90,7 +93,7 @@ export function trackPosition(edge, observe) {
 const aerial = id => id >= 65 && id <= 69;
 // Associate damage with the actual Slippi move ID. A shield contact,
 // spacing aerial or trade is neither a clean hit nor a clean interruption.
-export function trackAttacks(observe) {
+export function trackAttacks(observe, edge) {
   let attempt;
   return (p, u, t, v, now) => {
     if (p.stocksRemaining !== u.stocksRemaining || t.stocksRemaining !== v.stocksRemaining) {
@@ -101,13 +104,24 @@ export function trackAttacks(observe) {
     if (attempt) {
       const hit = contact(t, v, p) === "hit" && p.lastAttackLanded === attempt.move;
       const interrupted = !!contact(p, u, t);
+      // Treat shield impacts, clashes and incomplete hitlag data as
+      // uncertain. Never label a blocked move as a miss.
+      if (p.hitlagRemaining !== 0 || !Number.isFinite(t.shieldSize) || t.shieldSize < v.shieldSize ||
+          t.percent > v.percent || id === 214) attempt.uncertain = true;
+      if (edge && id === attempt.id && now - attempt.start >= 3 && closeAttempt(p, t, edge))
+        attempt.close = true;
       if (hit || interrupted || id !== attempt.id) {
         const outcome = hit && !interrupted ? "hit" : interrupted && !hit ? "caught" : null;
         observe(attempt.id === 50 ? "dashAttack" : "air" + attempt.id, outcome, now);
+        if (edge && (hit || interrupted || attempt.uncertain || attempt.close)) {
+          const missed = !hit && !interrupted && !attempt.uncertain && attempt.close &&
+            now - attempt.start >= 6 && (id < 75 || id > 91);
+          observe("miss" + attempt.move, !!missed, now);
+        }
         attempt = null;
       }
     }
     if ((aerial(id) || id === 50) && id !== u.actionStateId)
-      attempt = { id, move: id === 50 ? 6 : id - 52 };
+      attempt = { id, move: id === 50 ? 6 : id - 52, start: now, uncertain: p.hitlagRemaining !== 0 };
   };
 }
