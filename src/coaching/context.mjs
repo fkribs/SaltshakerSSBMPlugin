@@ -47,7 +47,11 @@ export function trackPlayer(local, observe) {
     }
     if (tech(id) || id === State.TECH_MISS_UP || id === State.TECH_MISS_DOWN)
       observe("floor", tech(id), now);
-    if (landingAerial(p, prior) != null) observe("landing", p.lCancelStatus === 1, now);
+    const aerial = landingAerial(p, prior);
+    if (aerial != null) {
+      observe("landing", p.lCancelStatus === 1, now);
+      observe("cancel" + aerial, p.lCancelStatus === 1, now);
+    }
     if (grab(was) && !grab(id)) {
       // CatchPull / CatchDashPull. Count only normal and dash grabs.
       observe("grab", id === 213 || id === 215, now);

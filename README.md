@@ -36,7 +36,7 @@ After changing card copy or counts, regenerate the stored PNGs with `pwsh -File 
 
 `src/coaching/position.mjs` uses normalized horizontal position on supported stages. Its open-play filter excludes recent contact, hitstun, invulnerability, recovery and several committed states. A player has the inside position when closer to center by more than 10% of the stage half-width. Every 60 eligible frames form one sample. A player receives credit for that sample with at least 36 inside frames. The center card requires 8 of 12 samples within one minute. This measures spacing and cannot establish who is winning.
 
-A roll warning counts the first hit or normal grab through 12 frames after exit, stopping at the next roll. Direction alone requires at least two unfavorable outcomes in four matching rolls. The separate positional observation checks for the player beyond the stage edge 30 frames after an outward roll, excluding contact, another roll and likely edgeguards. It makes no claim about intent. Clean hits and interruptions of aerials and dash attacks use the first outcome during the attack or on the transition out. Trades are ambiguous.
+A roll warning counts the first hit or normal grab through 12 frames after exit, stopping at the next roll. Direction alone requires at least two unfavorable outcomes in four matching rolls. The coach compares both players' distance to center at the start and final frame of a roll. A switch must cross the stage-relative dead band in both directions. Three switches in four rolls of the same direction can earn a card. A subsequent jump beyond the edge does not count. An immediate punishment prevents credit for a gain. Clean hits and interruptions of aerials and dash attacks use the first outcome during the attack or on the transition out. Trades are ambiguous.
 
 ## Attack feedback
 
@@ -44,4 +44,12 @@ The coach checks standard tilts, smashes, aerials and dash attacks. Opponent war
 
 Four nearby non-contact attempts can prompt a spacing check on an aerial or dash attack. Both players must be over the stage and within 30 units after startup begins. Distant swings are ignored. Shield contact, ambiguous hitlag, interruptions and hits break the miss streak. A missed attack does not imply a wasted move.
 
-Center, opponent tech, ledge and attack trends can survive one exception if the updated count still qualifies. The exception never extends the original expiry. L-cancel reminders have lower priority and share a five-minute cooldown across eligible gameplay in a single coaching session. A same-game recovery can still follow a warning. Pass multiple replays together to test session behavior.
+Center, opponent tech, ledge and attack trends can survive one exception if the updated count still qualifies. The exception never extends the original expiry. Move-specific L-cancel cards use four successes or misses in five matching landings. Warnings and praise have separate five-minute session cooldowns across all aerials. A same-game recovery can still follow a warning. Pass multiple replays together to test session behavior.
+
+## Timing and match review
+
+Cards last five seconds, with at least 15 seconds between starts and at most ten per game. Unrelated candidates can wait up to 22 seconds, subject to evidence expiry. Respawns are preferred. In neutral the coach checks separation, closing speed and recent special states. This cannot guarantee a quiet five seconds or track every projectile.
+
+A move can earn praise on three clean hits in four attempts (aerials use five, with fewer than two interruptions). The first normal attack started within 15 frames of an inward roll also gets a move-specific follow-up window. Three distinct attacks landing without damage taken, spaced at most four seconds apart, can earn streak credit. This makes no guarantee of a true combo. A hit on a missed tech must land while the opponent is still down within 30 frames. The last-hit card checks two consecutive opposing stocks for the same credited standard attack within two seconds of the KO.
+
+Completed games can include up to three timestamped examples missed during play, with a positive example first when available. These describe earlier windows, including patterns that subsequently changed. The live plugin logs them and requests one desktop notification through the existing host permission. Host notification limits apply. Replay diagnostics include them in the separate recap array. No replay frames are stored by the coach.

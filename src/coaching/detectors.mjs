@@ -29,6 +29,16 @@ const contexts = [
 ];
 
 export const detectors = [
+  { topic: "techChase", size: 1, rules: [
+    rule(true, 1, "reinforcement", "Nice missed-tech punish", "Hit before their get-up", 10)
+  ] },
+  { topic: "streak", size: 1, rules: [3, 4, 5, 6].map(n =>
+    rule(n, 1, "reinforcement", "Unanswered hits", n + " hits with no damage taken", 10))
+  },
+  { topic: "finisher", size: 2, lifetime: 240 * 60,
+    rules: Array.from(moves, ([move, label]) => rule(move, 2, "reinforcement",
+      label[0].toUpperCase() + label.slice(1) + " was the last hit", "recent KOs", 10))
+  },
   ...Array.from(moves, ([move, label]) => ({
     topic: "threat" + move, size: 5, persistent: true, rules: [
       rule(true, 4, "warning", "Watch their " + label, "connected", 11)
@@ -67,20 +77,39 @@ export const detectors = [
   { topic: "rollHit", size: 4, rules: [
     rule(true, 3, "warning", "Watch your rolls", "rolls into hits or grabs", 10)
   ] },
-  { topic: "rollOutside", size: 4, rules: [
-    rule(true, 3, "adaptation", "Offstage after rolling", "outward rolls", 9)
+  { topic: "rollGain", size: 4, rules: [
+    rule(true, 3, "reinforcement", "You won inside position", "rolls toward center", 9)
   ] },
+  { topic: "rollLoss", size: 4, rules: [
+    rule(true, 3, "adaptation", "You gave up inside position", "rolls toward the edge", 9)
+  ] },
+  ...[65, 66, 67, 68, 69].map(id => ({
+    topic: "cancel" + id, size: 5, rules: [
+      rule(false, 4, "adaptation", "L-cancel your " + moves.get(id - 52), "L-cancels missed", 8),
+      rule(true, 4, "reinforcement", "Strong " + moves.get(id - 52) + " L-cancels", "L-cancels landed", 9)
+    ]
+  })),
+  ...Array.from(moves, ([move, label]) => ({
+    topic: "follow" + move, size: 4, lifetime: 150 * 60, rules: [
+      rule(true, 3, "reinforcement", "Roll in to " + label, "follow-ups hit", 12)
+    ]
+  })),
+  ...[7, 8, 9, 10, 11, 12].map(move => ({
+    topic: "normal" + move, size: 4, rules: [
+      rule("hit", 3, "reinforcement", moves.get(move)[0].toUpperCase() + moves.get(move).slice(1) + " connects", "clean hits", 9)
+    ]
+  })),
   { topic: "center", size: 12, persistent: true, lifetime: 60 * 60, rules: [
     rule(-1, 8, "opponent", "They hold center", "neutral samples", 7),
     rule(1, 8, "reinforcement", "You hold center", "neutral samples", 5)
   ] },
   { topic: "dashAttack", size: 4, rules: [
-    rule("hit", 4, "reinforcement", "Dash attack connects", "clean hits", 6),
+    rule("hit", 3, "reinforcement", "Dash attack connects", "clean hits", 9),
     rule("caught", 3, "warning", "Dash attack interrupted", "hit or grabbed", 11)
   ] },
   ...["Nair", "Fair", "Bair", "Up air", "Down air"].map((move, i) => ({
-    topic: "air" + (65 + i), size: 5, rules: [
-      rule("hit", 4, "reinforcement", move + " is connecting", "clean hits", 6),
+    topic: "air" + (65 + i), size: 5, persistent: true, rules: [
+      rule("hit", 3, "reinforcement", move + " is connecting", "clean hits", 9),
       rule("caught", 3, "warning", move + " gets interrupted", "hit or grabbed", 11)
     ]
   })),
@@ -100,7 +129,7 @@ function insight(detector, rule, count) {
   return {
     id: detector.topic + ":" + rule.value + ":" + count,
     topic: detector.topic, category: rule.category, message: rule.message,
-    detail: count + " of " + detector.size + " " + rule.evidence,
+    detail: detector.size === 1 ? rule.evidence : count + " of " + detector.size + " " + rule.evidence,
     priority: rule.priority, confidence: count / detector.size, sampleSize: detector.size
   };
 }
@@ -139,13 +168,16 @@ export function createDetectors(schedule, config, previous = new Map()) {
     // Allow a single contrary sample only if the original threshold
     // still holds. Recompute the evidence without extending its expiry.
     const trend = history.trend;
-    const exception = trend && trend.rule.value !== value && now < trend.until;
+    const exception = trend && trend.rule.value !== value && now < trend.until &&
+      !(topic.startsWith("air") && value === "caught");
     const rule = exception ? trend.rule : detector.rules.find(r => r.value === value);
     history.trend = undefined;
     let candidate;
     if (rule && samples.length === detector.size) {
       const count = samples.filter(sample => sample.value === rule.value).length;
-      if (count >= rule.minimum && (topic !== "theirTech" || exception || samples.at(-2).value === value)) {
+      // Do not praise a move that also gets interrupted twice in this window.
+      const costly = rule.value === "hit" && samples.filter(s => s.value === "caught").length >= 2;
+      if (!costly && count >= rule.minimum && (topic !== "theirTech" || exception || samples.at(-2).value === value)) {
         candidate = insight(detector, rule, count);
         if (exception) candidate.expiresAtFrame = trend.until;
         else if (detector.persistent) history.trend = { rule, until: now + config.ttl };

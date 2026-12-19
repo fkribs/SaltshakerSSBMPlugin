@@ -51,8 +51,9 @@ test("each detector requires a full window, retracts on adaptation and ages out"
     observe(topic, null, size);
     if (detector.persistent) observe(topic, null, size + 1);
     assert.equal(tip, undefined);
-    observe(topic, rule.value, defaults.opponentHistory + size + 1);
-    assert.equal(tip, undefined);
+    observe(topic, rule.value, (detector.lifetime ?? defaults.opponentHistory) + size + 1);
+    if (size > 1) assert.equal(tip, undefined);
+    else assert.equal(tip.message, rule.message);
   }
 });
 
@@ -92,7 +93,7 @@ test("context uses matching landings, measured travel, capture transitions and i
   act(235); act(14);
   act(199); act(183);
   act(252); act(253); act(29);
-  assert.deepEqual(events, [["landing", true], ["grab", true], ["grab", false],
+  assert.deepEqual(events, [["landing", true], ["cancel65", true], ["grab", true], ["grab", false],
     ["spotHit", false],
     ["yourTech", "in place"], ["floor", true], ["floor", false]]);
 });
@@ -306,7 +307,7 @@ test("roll outcomes count delayed grabs, stop at first contact, and split consec
   assert.deepEqual(events.filter(e => e[0] === "yourRoll").map(e => e[1]), ["outward", "toward center"]);
 });
 
-test("outward rolls distinguish offstage movement from damage and an opponent offstage", () => {
+test("later offstage movement never counts as losing center when Fox already had it", () => {
   for (const cause of ["retreat", "damage", "edgeguard"]) {
     const { frame, events } = simulate(observe => trackPosition(80, observe));
     frame({ actionStateId: 233 });
@@ -314,7 +315,7 @@ test("outward rolls distinguish offstage movement from damage and an opponent of
     frame({ actionStateId: 14 });
     for (let n = 1; n <= 30; n++) frame({ positionX: 90, isAirborne: true, lastHitBy: 1,
       percent: cause === "damage" ? 10 : 0 }, { positionX: cause === "edgeguard" ? 97 : 10 });
-    assert.equal(events.find(e => e[0] === "rollOutside")[1], cause === "retreat");
+    assert.equal(events.find(e => e[0] === "rollLoss")[1], false);
   }
 });
 
@@ -453,4 +454,124 @@ test("landing and jump punishments require matching move evidence", () => {
   jump.frame({ actionStateId: 24 });
   jump.frame({ actionStateId: 75, percent: 8, lastHitBy: 1 }, { lastAttackLanded: 15 });
   assert.deepEqual(jump.events.at(-1).slice(0, 2), ["jumpPunish", 15]);
+});
+
+test("roll positioning needs a change of inside player and disallows credit on punish", () => {
+  for (const [from, to, hit, topic, expected] of [
+    [55, 14, false, "rollGain", true], [55, 14, true, "rollGain", false],
+    [12, 55, false, "rollLoss", true], [35, 55, false, "rollLoss", false]
+  ]) {
+    const { frame, events } = simulate(o => trackPosition(80, o));
+    frame({ positionX: from, actionStateId: 234 }, { positionX: 30 });
+    frame({ positionX: to });
+    frame({ actionStateId: 14 });
+    for (let n = 0; n < 12; n++)
+      frame({ percent: hit ? 7 : 0, lastHitBy: 1, positionX: 99, isAirborne: true });
+    assert.deepEqual(events.filter(e => e[0] === topic).map(e => e[1]), [expected]);
+  }
+});
+
+test("aerial execution keeps praise separate from a warning and shares cooldown across moves", () => {
+  const session = { elapsed: 0, lastCancel: -Infinity };
+  const s = createScheduler(defaults, undefined, session);
+  const emit = createDetectors(s, defaults);
+  for (let n = 0; n < 5; n++) emit("cancel65", false, n);
+  assert.equal(s.select(10, true, true).message, "L-cancel your nair");
+  for (let n = 0; n < 5; n++) {
+    emit("cancel66", true, n + 1000);
+    emit("cancel68", false, n + 1000);
+  }
+  assert.equal(s.select(1010, true, true).message, "Strong fair L-cancels");
+  assert.equal(s.select(2000, true, true), undefined);
+});
+
+test("one normal attack per roll follow-up and per streak even when a move hits twice", () => {
+  const { frame, events } = simulate(trackAttacks);
+  let percent = 0;
+  for (let n = 0; n < 3; n++) {
+    frame({ positionX: 50, actionStateId: 233 });
+    frame({ positionX: 20 });
+    frame({ actionStateId: 57 });
+    for (let i = 0; i < 2; i++) frame({ lastAttackLanded: 9 }, { percent: ++percent, lastHitBy: 0 });
+    frame({ actionStateId: 14 });
+  }
+  assert.deepEqual(events.filter(e => e[0] === "follow9").map(e => e[1]), [true, true, true]);
+  assert.deepEqual(events.filter(e => e[0] === "streak").map(e => e[1]), [3]);
+  frame({ percent: 5, lastHitBy: 1 });
+  frame({ actionStateId: 57 });
+  frame({ lastAttackLanded: 9 }, { percent: ++percent });
+  assert.equal(events.filter(e => e[0] === "streak").length, 1);
+});
+
+test("praise excludes repeated interruptions and requires an actual missed-tech follow-up", () => {
+  const s = createScheduler(defaults);
+  const emit = createDetectors(s, defaults);
+  ["hit", "caught", "hit", "caught", "hit"].forEach((v, i) => emit("air65", v, i));
+  assert.equal(s.select(10, true, false), undefined);
+  for (const state of [191, 199, 194]) {
+    const { frame, events } = simulate(trackAttacks);
+    frame({}, { actionStateId: 191, lastHitBy: 0 });
+    frame({ actionStateId: 65 }, { actionStateId: state });
+    frame({ lastAttackLanded: 13 }, { actionStateId: 87, percent: 10 });
+    assert.equal(events.some(e => e[0] === "techChase"), state === 191);
+  }
+});
+
+test("the last hit must be credited and close to a stock loss", () => {
+  for (const delay of [10, 122]) {
+    const { frame, events } = simulate(trackAttacks);
+    frame({ actionStateId: 50 });
+    frame({ lastAttackLanded: 6 }, { actionStateId: 87, percent: 10, lastHitBy: 0 });
+    for (let n = 0; n < delay; n++) frame({ actionStateId: 14 });
+    frame({}, { actionStateId: 0, stocksRemaining: 3 });
+    assert.equal(events.find(e => e[0] === "finisher")[1], delay === 10 ? 6 : null);
+  }
+});
+
+test("pending positives survive a warning and the recap only includes unseen examples", () => {
+  const s = createScheduler(defaults);
+  const emit = createDetectors(s, defaults);
+  for (let i = 0; i < 5; i++) emit("threat15", true, i);
+  for (let i = 0; i < 4; i++) emit("dashAttack", "hit", i + 5);
+  emit("techChase", true, 11);
+  assert.equal(s.select(15, true, false).topic, "techChase");
+  assert.equal(s.select(100, true, false), undefined);
+  assert.equal(s.select(915, true, false).topic, "threat15");
+  s.finish(920, "last stock lost");
+  assert.deepEqual(s.recap().map(r => r.message), ["Dash attack connects"]);
+});
+
+import { liveFeed } from "../src/coaching/live.mjs";
+test("complete games deliver one timestamped recap, aborted games do not", async () => {
+  const notices = [];
+  const feed = liveFeed({ log() {}, host: { notifications: { show: (...args) => notices.push(args) } } },
+    { start() { return false; }, abort() {} }, identity);
+  feed.setEnabled(true);
+  for (const method of [7, 2]) {
+    const game = structuredClone(settings);
+    Object.assign(game.matchInfo, { gameNumber: 1, tiebreakerNumber: 0 });
+    feed.handlers.start(game);
+    for (let n = -39; n <= 0; n++) feed.handlers.frame(snapshot(n, 75, n % 2 ? 256 : 253));
+    feed.handlers.end({ gameEndMethod: method }, 0);
+    await Promise.resolve();
+    assert.equal(notices.length, method === 2 ? 1 : 0);
+  }
+  assert.match(notices[0][1], /0:01 They/);
+  assert.ok(notices[0][1].length <= 300);
+});
+
+
+test("avoid tips after a special and during a fast close even with a wide starting gap", () => {
+  const tips = [];
+  const coach = createCoach(identity, (_, now) => tips.push(now), () => {});
+  coach.start(settings);
+  for (let i = 0; i < 12; i++) coach.frame(snapshot(i, 75, i % 2 ? 256 : 253));
+  for (let i = 12; i <= 150; i++) coach.frame(snapshot(i, 14, 344));
+  for (let i = 151; i < 168; i++) coach.frame(snapshot(i));
+  const closing = snapshot(168);
+  closing.players[1].post.positionX = 24;
+  coach.frame(closing);
+  assert.deepEqual(tips, []);
+  coach.frame(snapshot(169));
+  assert.deepEqual(tips, [169]);
 });

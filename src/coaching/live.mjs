@@ -37,7 +37,16 @@ export function liveFeed(api, stats, identity) {
       return collecting || coaching;
     },
     end(...args) {
-      if (coaching) coach.end(...args);
+      if (coaching) {
+        const recap = coach.end(...args);
+        if (recap?.length) {
+          api.log("[SSBMPlugin] Coach recap", JSON.stringify(recap));
+          const body = recap.map(t => t.elapsed + " " + t.message + " (" + t.detail + ")").join(" · ");
+          // Desktop notifications can be unavailable or rate limited.
+          Promise.resolve().then(() => api.host?.notifications?.show("Match review · earlier patterns", body))
+            .catch(error => api.log("[SSBMPlugin] Coach recap unavailable", error.message));
+        }
+      }
       coaching = false;
       if (collecting) stats.end(...args);
       collecting = false;

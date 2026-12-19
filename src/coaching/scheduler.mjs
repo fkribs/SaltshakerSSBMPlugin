@@ -1,18 +1,29 @@
 const second = 60;
 export const defaults = Object.freeze({
-  history: 90 * second, opponentHistory: 180 * second, ttl: 18 * second, duration: 5 * second,
-  cancelCooldown: 300 * second, interval: 15 * second, cooldown: 45 * second, maxMessages: 6,
-  waitForBreak: 4 * second, quietFrames: 16
+  history: 90 * second, opponentHistory: 180 * second, ttl: 22 * second, duration: 5 * second,
+  cancelCooldown: 300 * second, interval: 15 * second, cooldown: 45 * second, maxMessages: 10,
+  waitForBreak: 2 * second, quietFrames: 12
 });
 
 export function createScheduler(config, report = () => {}, session) {
   const pending = new Map(), shown = new Map(), messages = new Set();
-  let last = -Infinity, total = 0;
+  // Store at most one historical window per topic. Never send stale evidence
+  // back to the live queue, or include expired candidates as current advice.
+  const missed = new Map();
+  const cancel = topic => topic === "landing" || topic.startsWith("cancel");
+  const family = topic => ({ rollHit: "rollPunish", jumpHit: "jumpPunish", landingHit: "landingPunish" })[topic] ?? topic;
+  let last = -Infinity, total = 0, lastPraise = -Infinity;
   const log = (item, status, reason, frame) => report({
     id: item.id, message: item.message, detail: item.detail, created: item.createdAtFrame,
     frame, status, reason, carried: item.carried
   });
   function suppress(item, reason, frame = item.createdAtFrame) {
+    // A window that later changed may still be useful as a timestamped
+    // example. Omit transient patterns and never revive one on screen.
+    const historical = reason === "evidence changed" && frame - item.createdAtFrame >= 6 * second;
+    if ((historical || ["busy gameplay", "waiting for break", "message interval", "game limit", "last stock lost",
+        "game ended", "lower priority"].includes(reason)) && !shown.has(item.topic) && !cancel(item.topic))
+      missed.set(item.topic, item);
     log(item, "suppressed", reason, frame);
   }
   function update(topic, candidate, now = candidate?.createdAtFrame) {
@@ -23,7 +34,9 @@ export function createScheduler(config, report = () => {}, session) {
       pending.delete(topic);
     }
     if (!candidate) return;
-    if (topic === "landing" && session && session.elapsed - session.lastCancel < config.cancelCooldown &&
+    const praise = candidate.category === "reinforcement";
+    const lastSimilar = praise ? session?.lastGoodCancel : session?.lastCancel;
+    if (cancel(topic) && session && session.elapsed - lastSimilar < config.cancelCooldown &&
         !(candidate.id === "landing:recovered" && shown.has(topic)))
       return suppress(candidate, "session L-cancel cooldown");
     if (messages.has(candidate.message)) return suppress(candidate, "already shown");
@@ -49,7 +62,9 @@ export function createScheduler(config, report = () => {}, session) {
       else if (!stockBreak && !quiet) item.blocked = "busy gameplay";
       else if (!stockBreak && now - item.since < config.waitForBreak) item.blocked = "waiting for break";
       else {
-        const rank = item.priority + item.confidence * 2 - age / config.ttl -
+        // Prefer an earned positive when there has been none for a minute.
+        const bonus = item.category === "reinforcement" && now - lastPraise >= 60 * second ? 2 : 0;
+        const rank = bonus + item.priority + item.confidence * 2 - age / config.ttl -
           (shown.has(topic) && !recovery ? 2 : 0);
         if (rank > score) {
           best = item;
@@ -62,11 +77,22 @@ export function createScheduler(config, report = () => {}, session) {
     last = now;
     total++;
     messages.add(best.message);
-    if (session && best.topic === "landing") session.lastCancel = session.elapsed;
+    const positive = best.category === "reinforcement";
+    if (positive) lastPraise = now;
+    if (session && cancel(best.topic)) session[positive ? "lastGoodCancel" : "lastCancel"] = session.elapsed;
     if (best.topic === "landing" && best.category === "reinforcement") messages.add("Strong L-cancels");
     shown.set(best.topic, now);
     pending.delete(best.topic);
-    finish(now);
+    missed.delete(best.topic);
+    for (const [topic, item] of pending) {
+      // Keep unrelated tips alive until their own deadlines.
+      const sameThreat = best.topic.endsWith("Punish") && topic === "threat" + best.id.split(":")[1];
+      if (sameThreat || family(topic) === family(best.topic) || (cancel(topic) && cancel(best.topic))) {
+        suppress(item, "lower priority", now);
+        missed.delete(topic);
+        pending.delete(topic);
+      }
+    }
     log(best, "selected", stockBreak ? "respawn" : "neutral", now);
     return best;
   }
@@ -74,5 +100,20 @@ export function createScheduler(config, report = () => {}, session) {
     for (const item of pending.values()) suppress(item, reason ?? item.blocked, now);
     pending.clear();
   }
-  return { update, select, suppress, finish };
+  function recap() {
+    const covered = new Set([...shown.keys()].map(family));
+    const pool = [...missed.values()].filter(item => !covered.has(family(item.topic)))
+      .sort((a, b) => b.priority - a.priority || b.confidence - a.confidence || b.createdAtFrame - a.createdAtFrame);
+    const positive = pool.find(item => item.category === "reinforcement");
+    const picks = positive ? [positive, ...pool] : pool;
+    const result = [];
+    for (const item of picks) {
+      if (covered.has(family(item.topic))) continue;
+      covered.add(family(item.topic));
+      result.push({ frame: item.createdAtFrame, message: item.message, detail: item.detail, category: item.category });
+      if (result.length === 3) break;
+    }
+    return result;
+  }
+  return { update, select, suppress, finish, recap };
 }

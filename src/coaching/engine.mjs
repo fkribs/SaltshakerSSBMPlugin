@@ -30,7 +30,7 @@ function valid(post, slot, now) {
 export function createCoach(identity, display, clear, config = defaults, report) {
   let game, memory;
   // Use eligible gameplay time so replay sessions and live games agree.
-  const session = { elapsed: 0, lastCancel: -Infinity };
+  const session = { elapsed: 0, lastCancel: -Infinity, lastGoodCancel: -Infinity };
   function abort() {
     memory = null;
     if (game) {
@@ -47,7 +47,12 @@ export function createCoach(identity, display, clear, config = defaults, report)
     memory = { key: game.key, next: game.number + 1, samples: game.observe.snapshot(last) };
     game.schedule.finish(last, "game ended");
     clear();
+    const recap = game.schedule.recap().map(item => {
+      const seconds = Math.round((item.frame - Frames.FIRST_PLAYABLE) / 60);
+      return { ...item, elapsed: Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0") };
+    });
     game = null;
+    return recap;
   }
   function start(settings) {
     const previous = memory;
@@ -99,11 +104,19 @@ export function createCoach(identity, display, clear, config = defaults, report)
     game.last = now;
     game.me = me;
     game.them = them;
-    const safe = calm(me, game.edge) && calm(them, game.edge) && Math.abs(me.positionX - them.positionX) > 24;
+    const gap = Math.abs(me.positionX - them.positionX);
+    if (them.actionStateId >= 341) game.lastSpecial = now;
+    const safe = calm(me, game.edge) && calm(them, game.edge) && gap > 24;
     game.quiet = safe ? game.quiet + 1 : 0;
     const respawn = me.actionStateId === 12 || me.actionStateId === 13 ||
       ((them.actionStateId === 12 || them.actionStateId === 13) && calm(me, game.edge));
-    const tip = game.schedule.select(now, respawn, game.quiet >= config.quietFrames);
+    // Reject fast approaches even when both players briefly look idle.
+    const closing = Math.max(0, (game.gap ?? gap) - gap);
+    game.gap = gap;
+    const jumping = me.actionStateId === 24 || them.actionStateId === 24;
+    const quiet = now - (game.lastSpecial ?? -Infinity) >= 18 && (game.quiet >= config.quietFrames || (game.quiet >= 6 && gap >= 60)) &&
+      gap - closing * 8 > (jumping || me.actionStateId === 42 || them.actionStateId === 42 ? 50 : 32);
+    const tip = game.schedule.select(now, respawn, quiet);
     if (tip) display(tip, now, config.duration);
     return true;
   }

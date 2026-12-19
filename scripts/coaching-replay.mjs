@@ -11,7 +11,7 @@ export function replaySession(player) {
     const seconds = Math.round((frame - Frames.FIRST_PLAYABLE) / 60);
     const elapsed = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
     result.tips.push({ elapsed, frame, duration, id: tip.id, message: tip.message,
-      detail: tip.detail, carried: tip.carried });
+      detail: tip.detail, category: tip.category, carried: tip.carried });
   }, () => {}, undefined, record => result.decisions.push(record));
 
   return file => {
@@ -47,7 +47,7 @@ export function replaySession(player) {
         return { ...result, skipped: "incomplete frame " + n };
       }
     }
-    coach.end(end, last);
+    result.recap = coach.end(end, last) || [];
     result.engineMs = Number((performance.now() - start).toFixed(2));
     result.last = last;
     return result;
