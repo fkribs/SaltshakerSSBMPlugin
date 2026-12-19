@@ -15,7 +15,7 @@ export function createScheduler(config, report = () => {}, session) {
   let last = -Infinity, total = 0, lastPraise = -Infinity;
   const log = (item, status, reason, frame) => report({
     id: item.id, message: item.message, detail: item.detail, created: item.createdAtFrame,
-    frame, status, reason, carried: item.carried
+    frame, status, reason, carried: item.carried, evidenceStart: item.evidenceStart
   });
   function suppress(item, reason, frame = item.createdAtFrame) {
     // A window that later changed may still be useful as a timestamped
@@ -44,8 +44,12 @@ export function createScheduler(config, report = () => {}, session) {
     pending.set(topic, { ...candidate, since: same ? old.since : now });
   }
 
-  function select(now, stockBreak, quiet) {
-    if (!pending.size) return;
+  function select(now, stockBreak, quiet, fallback) {
+    if (total >= config.maxMessages) {
+      if (pending.size) finish(now, "game limit");
+      return;
+    }
+    if (!pending.size && !fallback) return;
     let best, score = -Infinity;
     for (const [topic, item] of pending) {
       const age = now - item.createdAtFrame;
@@ -73,6 +77,9 @@ export function createScheduler(config, report = () => {}, session) {
         item.blocked = "lower priority";
       }
     }
+    if (!best && !pending.size && fallback && quiet &&
+        now - last >= Math.max(config.interval, config.duration) &&
+        now - (shown.get(fallback.topic) ?? -Infinity) >= config.cooldown) best = fallback;
     if (!best) return;
     last = now;
     total++;
@@ -84,10 +91,14 @@ export function createScheduler(config, report = () => {}, session) {
     shown.set(best.topic, now);
     pending.delete(best.topic);
     missed.delete(best.topic);
+    if (best.replaces) {
+      shown.set(best.replaces, now);
+      missed.delete(best.replaces);
+    }
     for (const [topic, item] of pending) {
       // Keep unrelated tips alive until their own deadlines.
       const sameThreat = best.topic.endsWith("Punish") && topic === "threat" + best.id.split(":")[1];
-      if (sameThreat || family(topic) === family(best.topic) || (cancel(topic) && cancel(best.topic))) {
+      if (topic === best.replaces || item.replaces === best.topic || sameThreat || family(topic) === family(best.topic) || (cancel(topic) && cancel(best.topic))) {
         suppress(item, "lower priority", now);
         missed.delete(topic);
         pending.delete(topic);
@@ -108,7 +119,8 @@ export function createScheduler(config, report = () => {}, session) {
     const picks = positive ? [positive, ...pool] : pool;
     const result = [];
     for (const item of picks) {
-      if (covered.has(family(item.topic))) continue;
+      if (covered.has(family(item.topic)) || (item.replaces && covered.has(family(item.replaces)))) continue;
+      if (item.replaces) covered.add(family(item.replaces));
       covered.add(family(item.topic));
       result.push({ frame: item.createdAtFrame, message: item.message, detail: item.detail, category: item.category });
       if (result.length === 3) break;

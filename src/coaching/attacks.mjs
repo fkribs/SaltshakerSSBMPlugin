@@ -15,7 +15,7 @@ export function punishingMove(t, v) {
   return moves.has(move) && move === t.lastAttackLanded ? move : null;
 }
 
-export function trackOpponent(observe) {
+export function trackOpponent(observe, absorbed) {
   let active;
   return (p, u, t, v, now) => {
     if (p.stocksRemaining !== u.stocksRemaining || t.stocksRemaining !== v.stocksRemaining) {
@@ -27,7 +27,9 @@ export function trackOpponent(observe) {
       const hit = p.percent > u.percent && p.lastHitBy === t.playerIndex &&
         t.lastAttackLanded === active.move && p.hitlagRemaining > u.hitlagRemaining;
       if (hit || move !== active.move) {
-        observe("threat" + active.move, hit, now);
+        // An armored contact with no hitstun is not evidence of a clean
+        // opening for Fox. Keep it out of both sides of the fraction.
+        if (!hit || !absorbed?.(p, u)) observe("threat" + active.move, hit, now);
         active = null;
       }
     }

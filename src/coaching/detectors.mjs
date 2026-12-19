@@ -1,3 +1,4 @@
+import { book } from "./yoshi-fox-cards.mjs";
 import { moves } from "./attacks.mjs";
 import { Frames } from "@slippi/slippi-js";
 
@@ -138,7 +139,7 @@ function insight(detector, rule, count) {
 export function cards() {
   const base = detectors.flatMap(d => d.rules.flatMap(r => Array.from({ length: d.size - r.minimum + 1 },
     (_, i) => insight(d, r, r.minimum + i))));
-  return [recovery, ...base, ...base.filter(c => opponent(c.topic)).map(withRematch)];
+  return [recovery, ...base, ...base.filter(c => opponent(c.topic)).map(withRematch), ...book.values()];
 }
 
 const recovery = {

@@ -1,3 +1,4 @@
+import { matchupProfile } from "./yoshi-fox.mjs";
 import { trackOpponent } from "./attacks.mjs";
 import { trackAttacks, trackPosition } from "./position.mjs";
 import { Frames, GameMode, GameEndMethod } from "@slippi/slippi-js";
@@ -66,10 +67,18 @@ export function createCoach(identity, display, clear, config = defaults, report)
       JSON.stringify([matchId, ...players.map(p => [playerIdentity(p), p.characterId])]);
     const carried = key && previous?.key === key && previous.next === number ? previous.samples : undefined;
     const schedule = createScheduler(config, report, session);
-    const observe = createDetectors(schedule, config, carried);
-    game = { key, number, observe, position: trackPosition(edges.get(settings.stageId), observe),
-      opponent: trackOpponent(observe), attacks: trackAttacks(observe, edges.get(settings.stageId)), pressure: trackPressure(observe), slots, edge: edges.get(settings.stageId), schedule, quiet: 0,
-      mine: trackPlayer(true, observe), theirs: trackPlayer(false, observe) };
+    const profile = matchupProfile(players, edges.get(settings.stageId), schedule, config, Boolean(carried));
+    const observe = createDetectors(profile ? {
+      suppress: schedule.suppress,
+      update: (topic, item, now) => schedule.update(topic, profile.contextualize(item), now)
+    } : schedule, config, carried);
+    // The profile separates floor and platform wakeups instead of pooling them.
+    const other = profile ? (topic, value, now) => {
+      if (topic !== "getUp") observe(topic, value, now);
+    } : observe;
+    game = { key, number, observe, profile, position: trackPosition(edges.get(settings.stageId), observe),
+      opponent: trackOpponent(observe, profile?.absorbed), attacks: trackAttacks(observe, edges.get(settings.stageId)), pressure: trackPressure(observe), slots, edge: edges.get(settings.stageId), schedule, quiet: 0,
+      mine: trackPlayer(true, observe), theirs: trackPlayer(false, other) };
     return true;
   }
 
@@ -100,6 +109,7 @@ export function createCoach(identity, display, clear, config = defaults, report)
       game.pressure(me, game.me, them, game.them, now);
       game.mine(me, game.me, them, now);
       game.theirs(them, game.them, me, now);
+      game.profile?.frame(me, game.me, them, game.them, now, input.items);
     }
     game.last = now;
     game.me = me;
@@ -116,8 +126,12 @@ export function createCoach(identity, display, clear, config = defaults, report)
     const jumping = me.actionStateId === 24 || them.actionStateId === 24;
     const quiet = now - (game.lastSpecial ?? -Infinity) >= 18 && (game.quiet >= config.quietFrames || (game.quiet >= 6 && gap >= 60)) &&
       gap - closing * 8 > (jumping || me.actionStateId === 42 || them.actionStateId === 42 ? 50 : 32);
-    const tip = game.schedule.select(now, respawn, quiet);
-    if (tip) display(tip, now, config.duration);
+    const plan = quiet && game.profile?.fallback(me, them, now);
+    const tip = game.schedule.select(now, respawn, quiet, plan);
+    if (tip) {
+      game.profile?.selected(tip, them, now);
+      display(tip, now, config.duration);
+    }
     return true;
   }
   return { start, frame, abort, end };
